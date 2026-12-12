@@ -183,8 +183,76 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-Phase 4 — contacts and conversations APIs, when instructed. First verify the
-auth and empty-shell behavior in a browser at desktop and mobile viewport sizes.
+Phase 4 — implementation is present, but backend runtime and browser end-to-end
+verification remain pending. Run the backend commands from the Phase 4 handover
+and exercise the two-account flow before treating the milestone as fully
+verified. Next proposed feature phase after verification: Phase 5 — message
+history and message sending.
+
+**Phase 4A–4D — Functional contacts and direct conversations: implemented; backend runtime and browser verification pending.**
+
+- **4A — Contact APIs:** added authenticated `GET /api/v1/contacts` with saved
+  contact filtering, exact E.164 `GET /api/v1/users/search?phone_number=...`,
+  and CSRF/Origin-protected `POST /api/v1/contacts`. The owner is always taken
+  from the authenticated session. Discovery excludes the current user and
+  returns only public profile fields. Duplicate/self additions return conflict;
+  SQLite write locking and the existing unique constraint protect concurrent
+  creation. Contact relationships remain one-way.
+- **4B — Direct conversations:** added CSRF-protected
+  `POST /api/v1/conversations/direct`, authenticated list and detail GETs.
+  Direct keys use the sorted user IDs joined with `:`; creation takes a short
+  `BEGIN IMMEDIATE` transaction, revalidates the session, and persists both
+  membership rows atomically. Existing pairs are reused and inactive membership
+  rows are reactivated. Detail access requires active membership and returns
+  404 otherwise. Responses include display/avatar/participant data, nullable
+  message preview, latest activity and timestamps, and unread counts derived
+  from messages and the authenticated user's read receipts. Queries batch
+  participants, latest messages, and unread counts to avoid N+1 access.
+- **4C — Compose and contacts UI:** enabled the existing compose control and
+  added a Signal-style new-message sidebar view with saved-contact search,
+  exact international-number discovery, Add Contact, and direct conversation
+  selection. Requests use the existing same-origin proxy and in-memory CSRF
+  mechanism. The New Group action remains disabled pending Phase 7. No fake
+  contacts or conversations were added.
+- **4D — Conversation sidebar and route:** the sidebar now loads real API data,
+  previews, timestamps and unread counts; supports local conversation search,
+  unread filtering, loading/error/no-results/empty states, and selected-row
+  navigation. `/chats/[id]` fetches the authorized conversation and populates
+  the existing header; message history remains empty until Phase 5. The live
+  message composer is disabled so it cannot report a successful send.
+- **No model or migration changes.** New routers are included in FastAPI; the
+  proxy allowlist now permits only the required contacts/conversation routes
+  and positive decimal conversation IDs for GET. All new API responses,
+  including errors, use `Cache-Control: no-store`.
+- **Backend tests added, execution pending:** isolated temporary-SQLite tests
+  cover contact authentication, CSRF/Origin, discovery, invalid/self/duplicate
+  requests, persistence/ownership and concurrent additions; direct conversation
+  membership, reverse-order reuse, concurrent creation, self/nonexistent
+  participants, authorization, ordering, empty previews, latest-message and
+  unread calculations, CSRF/Origin, and transaction rollback. The environment's
+  `.venv` Python is configured under the inaccessible WindowsApps Python path;
+  `pytest`, `pip check`, and `alembic check` could not launch. No results are
+  inferred from the new tests.
+- **Actual available checks:** Ruff lint passed; Ruff format check passed
+  (46 Python files). Frontend `npm run lint`, `npx tsc --noEmit`, and
+  `npm run build` passed. Node proxy tests passed (14 tests; Node emitted the
+  existing module-type warning). No database migration was created.
+- **Visual references:** the user-approved Signal Desktop screenshot and the
+  [official Signal Brand Assets page](https://signal.org/brand/) were reviewed.
+  Signal's downloadable desktop-screen archive was inaccessible in the
+  reference browser. The browser host was also unavailable, so actual desktop
+  and mobile rendering, authenticated API flows and the two-account acceptance
+  scenario remain awaiting manual verification.
+- **Phase file grouping for review:** 4A backend files are
+  `backend/app/features/contacts/{router.py,schemas.py,service.py}` and
+  `backend/tests/test_contacts.py`; 4B backend files are
+  `backend/app/features/conversations/{router.py,schemas.py,service.py}` and
+  `backend/tests/test_conversations.py`. Shared backend registration is
+  `backend/app/main.py`. 4C is `frontend/src/app/chats/conversation-sidebar.tsx`
+  plus its scoped styles in `chats.css`. 4D includes `chat-frame.tsx`,
+  `conversation-row.tsx`, and `conversation-route.tsx`. Proxy allowlist and
+  tests are `frontend/src/app/api/v1/[...path]/route.ts` and
+  `frontend/tests/api-proxy.test.mjs`.
 
 **Phase 2B.3 — OTP verification page: implemented; destination screens pending.**
 
@@ -351,7 +419,7 @@ auth and empty-shell behavior in a browser at desktop and mobile viewport sizes.
 8. Phase 2C — Combined phone login/registration, OTP, session restoration,
    and profile setup using the approved routes
 9. Phase 3 — Signal Desktop-inspired responsive chat and settings layout
-10. Phase 4 — Contacts and conversations
+10. Phase 4 — Contacts and conversations (implementation present; runtime and browser verification pending)
 11. Phase 5 — Direct messaging and WebSockets
 12. Phase 6 — Indicators, presence, and typing
 13. Phase 7 — Group messaging
