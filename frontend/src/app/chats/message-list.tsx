@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { ConversationMessage } from "./conversation-types";
 import MessageBubble from "./message-bubble";
 
@@ -20,23 +20,60 @@ function dayLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" }).format(date);
 }
 
-export default function MessageList({ messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [] }: {
+export default function MessageList({ messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [], hasMoreOlder = false, loadingOlder = false, onLoadOlder, loading = false, error = "", onRetry, intro }: {
   messages: ConversationMessage[];
   currentUserId: number | string;
   isGroup: boolean;
   unreadAfterMessageId?: string | null;
   typingUsers?: string[];
+  hasMoreOlder?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: () => void;
+  loading?: boolean;
+  error?: string;
+  onRetry?: () => void;
+  intro?: ReactNode;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const nearBottom = useRef(true);
+  const previousHeight = useRef(0);
+  const previousCount = useRef(0);
+  const prepending = useRef(false);
+  const hasIntro = Boolean(intro);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length]);
+  useLayoutEffect(() => {
+    const element = listRef.current;
+    if (!element) return;
+    if (prepending.current) {
+      element.scrollTop += element.scrollHeight - previousHeight.current;
+      prepending.current = false;
+    } else if ((previousCount.current === 0 && !hasIntro) || (previousCount.current > 0 && nearBottom.current)) {
+      bottomRef.current?.scrollIntoView({ block: "end" });
+    }
+    previousHeight.current = element.scrollHeight;
+    previousCount.current = messages.length;
+  }, [hasIntro, messages]);
+
+  function onScroll() {
+    const element = listRef.current;
+    if (!element) return;
+    nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+    if (element.scrollTop < 80 && hasMoreOlder && !loadingOlder && onLoadOlder) {
+      prepending.current = true;
+      previousHeight.current = element.scrollHeight;
+      onLoadOlder();
+    }
+  }
 
   return (
-    <div ref={listRef} className="message-list-scroll" role="log" aria-label="Messages" aria-live="polite" aria-relevant="additions text">
+    <div ref={listRef} onScroll={onScroll} className="message-list-scroll" role="log" aria-label="Messages" aria-live="polite" aria-relevant="additions text">
       <div className="message-list-content">
+        {loadingOlder && <p className="message-history-status" role="status">Loading earlier messages…</p>}
+        {intro}
+        {loading && <p className="message-history-status" role="status">Loading messages…</p>}
+        {error && <p className="message-history-status is-error" role="alert">{error} {onRetry && <button type="button" onClick={onRetry}>Try again</button>}</p>}
+        {!loading && !error && messages.length === 0 && <p className="message-history-status">No messages yet. Send a message to start the conversation.</p>}
         {messages.map((message, index) => {
           const currentDay = dayKey(message.createdAt);
           const previous = messages[index - 1];

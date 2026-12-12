@@ -5,6 +5,7 @@ const allowedEndpoints: Record<string, readonly string[]> = {
   "auth/verify-otp": ["POST"],
   "auth/csrf": ["GET"],
   "auth/logout": ["POST"],
+  "auth/ws-ticket": ["POST"],
   "contacts": ["GET", "POST"],
   "users/search": ["GET"],
   "users/me": ["GET", "PATCH"],
@@ -57,9 +58,16 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const endpoint = path.join("/");
   const conversationIdPath = path.length === 2 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1]));
+  const messagePath = path.length === 3 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "messages";
+  const messageRequestPath = path.length === 4 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "request" && ["accept", "block"].includes(path[3]);
   const allowedMethods = Object.hasOwn(allowedEndpoints, endpoint)
     ? allowedEndpoints[endpoint]
-    : conversationIdPath ? ["GET"] : undefined;
+    : conversationIdPath ? ["GET"] : messagePath ? ["GET", "POST"]
+      : messageRequestPath ? ["POST"] : undefined;
   if (!allowedMethods) return errorResponse(404, "Endpoint not found.");
   if (!allowedMethods.includes(request.method)) {
     return errorResponse(405, "Method not allowed.");

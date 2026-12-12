@@ -8,6 +8,7 @@ export type ConversationMessage = {
   text: string;
   createdAt: string;
   status?: MessageDeliveryStatus;
+  clientMessageId?: string;
 };
 
 export type ChatConversation = {
@@ -18,4 +19,7 @@ export type ChatConversation = {
   statusText?: string;
   phoneNumber?: string;
   members?: Array<{ id: number | string; name: string; avatarUrl?: string | null }>;
+  messageRequestStatus?: "pending" | "accepted" | "blocked" | null;
+  messageRequestDirection?: "incoming" | "outgoing" | null;
+  messageRequestBlockedByMe?: boolean;
 };

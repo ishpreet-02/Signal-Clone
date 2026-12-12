@@ -5,7 +5,7 @@ import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 type MessageComposerProps = {
   disabled?: boolean;
   busy?: boolean;
-  onSend: (text: string) => boolean | void | Promise<boolean | void>;
+  onSend: (text: string, clientMessageId: string) => boolean | void | string | Promise<boolean | void | string>;
   onEmoji?: () => void;
   onAttachment?: () => void;
 };
@@ -24,6 +24,7 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const pending = useRef(false);
+  const clientMessageId = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const canSend = text.trim().length > 0 && !disabled && !busy && !submitting;
 
@@ -35,12 +36,16 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
     setSubmitting(true);
     setError("");
     try {
-      const accepted = await onSend(message);
+      clientMessageId.current ??= crypto.randomUUID();
+      const accepted = await onSend(message, clientMessageId.current);
       if (accepted === true) {
         setText("");
+        clientMessageId.current = null;
         if (textareaRef.current) textareaRef.current.style.height = "auto";
+      } else if (typeof accepted === "string") {
+        setError(accepted);
       } else if (accepted === false) {
-        setError("Message sending is not available yet.");
+        setError("Message could not be sent. Your draft is preserved; try again.");
       }
     } catch {
       setError("Message could not be sent. Try again.");
@@ -58,6 +63,7 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
   }
 
   function changeText(value: string) {
+    if (value !== text) clientMessageId.current = null;
     setText(value);
     setError("");
     const textarea = textareaRef.current;

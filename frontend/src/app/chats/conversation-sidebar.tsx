@@ -251,7 +251,12 @@ export default function ConversationSidebar() {
   useEffect(() => {
     if (status !== "authenticated") return;
     const timer = window.setTimeout(() => void loadConversations(), 0);
-    return () => window.clearTimeout(timer);
+    const refresh = () => void loadConversations();
+    window.addEventListener("signal:conversations-refresh", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("signal:conversations-refresh", refresh);
+    };
   }, [loadConversations, status]);
 
   const visibleConversations = useMemo(() => conversations.filter((conversation) => {
