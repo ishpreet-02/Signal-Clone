@@ -45,6 +45,15 @@
 - The authentication test clears cookies between credential scenarios and
   checks valid credentials between the revocation and expiry cases.
 
+### Phase 2A — Same-origin REST proxy
+
+- Status: complete. The user verified all six endpoints through localhost:3000,
+  including OTP request and verification, cookie and Retry-After forwarding,
+  profile and CSRF retrieval, invalid CSRF rejection, profile update, logout,
+  cookie deletion, and post-logout HTTP 401 rejection.
+- The earlier implementation checks passed: 12 Node proxy tests, frontend lint,
+  TypeScript (`npx tsc --noEmit`), and the Next.js production build.
+
 ## Latest user-verified results
 
 The following results were supplied by the user and were not executed during
@@ -75,8 +84,39 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 2A — Same-origin REST proxy: implemented; live integration pending.**
+**Phase 2B.1 — Signal-inspired marketing landing page: implemented.**
 
+- Targeted visual refinement: updated the header mark, redrew the banner
+  watering can and leaf, and reduced and repositioned the hero artwork and
+  text. Files changed: `frontend/src/app/page.tsx`, `globals.css`, and this
+  progress record. Frontend lint, `npx tsc --noEmit`, and production build
+  passed. A 1900×920 browser rendering was compared with the supplied
+  reference; the independently drawn artwork, phone screens and tilt, and
+  navigation still differ. User visual review remains pending. Next proposed
+  phase remains the combined phone login and OTP interface when directed.
+- Follow-up: updated the announcement to link to Signal's official donation
+  page, attributed the requested messaging description to the official Signal
+  app, and reduced landing-page font sizes by 2px. Changed
+  `frontend/src/app/page.tsx` and `globals.css`. Frontend lint, TypeScript and
+  production build passed; a new manual browser review was not performed.
+  The clone's unaffiliated status and unimplemented encryption remain disclosed
+  in the About section. Next proposed phase remains the combined phone login
+  and OTP interface, when directed by the user.
+- Visual correction: replaced the invented branding and decorative hero with a
+  blue Signal Clone text mark, reference-inspired navigation and announcement,
+  “Speak Freely” hero, and original generated overlapping phone artwork. The
+  preview is labeled illustrative; calls, attachments, voice messages and dark
+  mode are unavailable. The page discloses the independent project and lack of
+  end-to-end encryption. Official Signal logo and screenshot assets were not
+  reused. Lower sections were simplified and planned messaging identified.
+- Correction files: `frontend/src/app/page.tsx`, `globals.css`, `layout.tsx`,
+  `icon.svg`, `frontend/public/illustrations/phone-preview.png`, and this
+  progress record. Frontend lint, `npx tsc --noEmit`, and production build
+  passed. Desktop browser comparison at 1860×900 and a mobile check at 390×844
+  were performed; the mobile page had no horizontal overflow and the image
+  loaded. The original artwork, wordmark, navigation choices, and lower-page
+  content intentionally differ from the reference. The `/login` route remains
+  pending, and visual review by the user is still welcome.
 - Implemented session-bound HMAC CSRF tokens, `GET /api/v1/auth/csrf`, a CSRF
   token in successful OTP verification responses, and a reusable authenticated
   write dependency enforcing exact Origin and `X-CSRF-Token` validation.
@@ -103,9 +143,10 @@ Phase 1B results observed in this environment:
 - Latest actual checks: 72 pytest tests passed, Ruff lint and formatting checks
   passed (38 files), and Alembic detected no new upgrade operations. Tests
   cover revocation, cookie attributes, other sessions, authorization failures,
-  and failed persistence. Manual logout and profile verification remain pending.
+  and failed persistence. The user subsequently verified logout and profile
+  operations through the live proxy.
 - The planned authentication backend phases through logout are implemented;
-  automated checks pass, while manual end-to-end verification remains pending.
+  automated checks pass, and the user has verified the listed proxy workflows.
 - Phase 2A adds the Next.js catch-all API route with a six-endpoint allowlist,
   explicit request headers, separate `Set-Cookie` forwarding, no-store responses,
   timeout handling, and production HTTPS enforcement for the upstream URL.
@@ -115,12 +156,26 @@ Phase 1B results observed in this environment:
   was added to the ignored `frontend/.env.local`.
 - Actual checks: 12 Node proxy tests passed; frontend ESLint, TypeScript
   (`npx tsc --noEmit`), and the Next.js production build passed. Node emitted a
-  module-type warning while running the tests. Live frontend-to-FastAPI browser
-  integration remains pending; production deployment requires an HTTPS upstream.
+  module-type warning while running the tests. The user confirmed live proxy
+  verification; production deployment requires an HTTPS upstream.
 - The user approved the official Signal website as the marketing landing-page
   reference and approved the browser routes and authentication flow documented
-  in `docs/DECISIONS.md`. The landing page is the next implementation task,
-  immediately after Phase 2A live REST proxy verification. It is not yet built.
+  in `docs/DECISIONS.md`. The landing page is implemented at `/`, with an
+  educational-clone disclaimer, original CSS illustrations, and Get Started
+  links to the planned `/login` route. Official Signal logos and screenshots
+  were not reused due to the brand guidelines.
+- Phase 2B.1 changed `frontend/src/app/page.tsx`, `globals.css`, `layout.tsx`,
+  `frontend/src/app/icon.svg`, and this progress record. Frontend lint,
+  TypeScript, and production build passed. Browser checks at 1440×900 and
+  390×844 found no horizontal overflow or broken images; sampled load-time
+  layout shift was zero at both sizes. The `/login` destination remains pending.
+- Next proposed phase: combined phone login and OTP interface, when directed by
+  the user.
+- Documentation update only: recorded mandatory placeholders, independently
+  implemented code, repeatable SQLite seed data, demo credentials, README and
+  ER diagram requirements, final testing, deployment, and deferred optional work
+  in `docs/PROJECT_CONTEXT.md` and `docs/DECISIONS.md`. No tests were run for
+  this documentation-only update; these requirements remain planned.
 
 ## Roadmap
 
@@ -129,8 +184,8 @@ Phase 1B results observed in this environment:
 3. Phase 1B — Internal OTP verification service
 4. Phase 1C — JWT, HttpOnly cookies, persistent sessions, and public OTP verification
 5. Phase 1D — CSRF, profile, and logout
-6. Phase 2A — Verify the same-origin REST proxy with the live backend
-7. Phase 2B — Build the Signal-inspired educational marketing landing page
+6. Phase 2A — Same-origin REST proxy and live verification (complete)
+7. Phase 2B.1 — Build the Signal-inspired educational marketing landing page
 8. Phase 2C — Combined phone login/registration, OTP, session restoration,
    and profile setup using the approved routes
 9. Phase 3 — Signal Desktop-inspired responsive chat and settings layout
@@ -138,9 +193,19 @@ Phase 1B results observed in this environment:
 11. Phase 5 — Direct messaging and WebSockets
 12. Phase 6 — Indicators, presence, and typing
 13. Phase 7 — Group messaging
-14. Phase 8 — UI completion and settings
-15. Phase 9 — Sample data, testing, deployment, and documentation
-16. Phase 10 — Optional features, if time permits
+14. Phase 8 — UI completion, settings, and mandatory Coming Soon placeholders
+    for voice/video calls, stories, and linked devices; disclose simulated or
+    placeholder end-to-end encryption.
+15. Phase 9A — Mandatory repeatable, duplicate-safe seeding of the actual SQLite
+    database with multiple users, contacts, direct/group conversations, and messages.
+16. Phase 9B — Mandatory final testing and a usable setup/deployed demo.
+17. Phase 9C — Mandatory README: demo credentials, setup, stack, architecture,
+    database schema and ER diagram, assumptions, mock OTP, simulated encryption,
+    and placeholders.
+18. Phase 9D — Mandatory deployment of the working website.
+19. Phase 10 — Optional work only after mandatory features and deployment:
+    attachments, reactions, quoted replies, disappearing messages, dark mode,
+    responsive design refinement, and keyboard shortcuts.
 
 ## Handover template
 

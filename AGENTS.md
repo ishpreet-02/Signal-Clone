@@ -79,3 +79,16 @@ Before handover, update `docs/PROGRESS.md` with phase, files, actual test
 results, unresolved issues, and next proposed phase. Mark unrun tests as
 pending and user-side verification as awaiting verification. Update
 `docs/DECISIONS.md` only for user-approved architecture decisions.
+
+## Strict UI Replication Rules
+
+- The objective is to reproduce Signal's original UI as closely as possible.
+- Preserve original branding references, headings, descriptions, colors, typography, icons, layouts and visual elements.
+- Do not independently rewrite text or introduce alternative branding.
+- Do not add repeated educational-purpose notices, banners or labels to the UI. Project disclosures belong in the README.
+- Follow the user-approved authentication and navigation workflow.
+- Ask the user before making significant design, content or workflow deviations.
+- Preserve changes manually made by the user.
+- Implement application code independently without plagiarizing existing repositories.
+- Do not represent unimplemented security functionality as operational.
+- Prioritize visual fidelity over creative redesign.

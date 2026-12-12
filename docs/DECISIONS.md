@@ -45,3 +45,21 @@ that the corresponding screens are complete.
 
 Unresolved. Vercel, Railway, and Alwaysdata have been discussed, but no provider
 is selected. Deployment must account for SQLite filesystem and WAL compatibility.
+
+## Assignment delivery decisions
+
+- Independently implement application code while closely reproducing the approved
+  Signal-inspired visual design; do not copy Signal's application implementation
+  or plagiarize other repositories.
+- Voice/video calls, stories, and linked devices are mandatory **Coming Soon**
+  placeholders. Clearly disclose that actual end-to-end encryption is simulated
+  or unimplemented; do not imply real Signal Protocol protection.
+- Seed the actual SQLite database with multiple users, contacts, direct/group
+  conversations, and messages using a repeatable process that avoids duplicates.
+  Provide demo login credentials and a usable application after setup/deployment.
+- Mandatory delivery includes final testing, deployment, and README documentation
+  of setup, stack, architecture, schema, assumptions, mock OTP, simulated
+  encryption, and placeholders, plus a proper database ER diagram.
+- Defer attachments, reactions, quoted replies, disappearing messages, dark mode,
+  responsive design refinement, and keyboard shortcuts until mandatory features
+  and deployment are complete. Basic desktop/mobile browser support remains required.

@@ -5,9 +5,9 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Signal Clone",
+  title: "Signal Clone — an educational messaging project",
   description:
-    "A full-stack messaging platform inspired by Signal Messenger.",
+    "An independent educational messaging project inspired by Signal.",
 };
 
 interface RootLayoutProps {

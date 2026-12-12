@@ -23,6 +23,29 @@ which is not stored in this repository. Required outcomes discussed so far are:
 
 These are not claims of completed functionality.
 
+### Mandatory placeholders and submission
+
+- Voice calls, video calls, stories, and linked devices must be presented as
+  **Coming Soon** placeholders. Actual end-to-end encryption is not implemented;
+  clearly disclose any encryption-related functionality as simulated or placeholder.
+- Closely reproduce Signal's visual design while independently implementing all
+  application code; do not plagiarize repositories or copy Signal's application
+  implementation.
+- Seed the actual SQLite database with multiple users, contacts, direct and group
+  conversations, and messages. Provide repeatable seeding that avoids duplicate
+  records, demo login credentials in the README, and a usable application after
+  database setup or deployment.
+- Complete final testing and deployment. The README must document setup, tech
+  stack, architecture, database schema, assumptions, mock OTP, simulated encryption,
+  and placeholders, and include a proper database ER diagram.
+
+### Optional work after mandatory completion
+
+Defer attachments, reactions, quoted replies, disappearing messages, dark mode,
+responsive design refinement, and keyboard shortcuts until mandatory features and
+deployment are complete. The approved basic desktop and mobile browser layouts
+remain in scope; additional responsive refinement is optional.
+
 ## Approved frontend flow
 
 The planned landing page closely follows the visual appearance of the
