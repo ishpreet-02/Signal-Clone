@@ -65,7 +65,7 @@ export default function CountrySelector({ selected, onSelect }: Props) {
         onClick={() => { setQuery(""); setActive(0); setOpen(!open); }}>
         <span className={flagClass(selected.id)} aria-hidden="true" />
         <span className="country-name" id="country-current">{selected.name} (+{selected.code})</span>
-        <span className="country-chevron" aria-hidden="true">⌄</span>
+        <span className="country-chevron" aria-hidden="true">v</span>
       </button>
       {open && <div className="country-menu">
         <input ref={searchRef} type="search" role="combobox" aria-label="Search country or calling code"

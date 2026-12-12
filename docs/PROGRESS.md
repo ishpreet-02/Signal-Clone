@@ -84,7 +84,29 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 2B.2 — Phone-number authentication: implemented; OTP screen pending.**
+**Phase 2B.3 — OTP verification page: implemented; destination screens pending.**
+
+- Added `frontend/src/app/verify/page.tsx`, `verify-form.tsx`, and
+  `verify.css`; updated `frontend/src/app/login/phone-form.tsx` to navigate
+  to `/verify` after a challenge request. Verification and resend use the
+  existing proxy, temporary challenge deadlines survive refresh, and successful
+  verification clears the challenge. OTPs and credentials are not stored.
+  CSRF can be fetched again from the existing authenticated endpoint.
+- Lint, TypeScript, and production build passed. Live browser checks verified
+  missing-challenge redirect, OTP request, countdown, incomplete and incorrect
+  code errors, successful resend with cleared input, and correct mock OTP.
+  After success, protected profile and CSRF endpoints returned HTTP 200,
+  JavaScript could not read the authentication cookie, and challenge storage
+  was cleared. Incomplete profile navigation reached `/setup-profile`, which
+  currently returns 404 because that page is not implemented.
+- Not yet manually verified: paste, expired challenge, duplicate submission,
+  retry-after response, and completed-profile navigation to `/chats`. The
+  backend intentionally returns a generic error for incorrect, expired, and
+  consumed challenges, so the UI cannot distinguish those server responses.
+- Next proposed phase: profile setup and completed-profile chat routing when
+  instructed. Both destination pages remain unimplemented.
+
+**Phase 2B.2 — Phone-number authentication: implemented.**
 
 - Country selector refinement: replaced the separate search field and select
   with an accessible searchable dropdown backed by `libphonenumber-js`

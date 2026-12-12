@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 
 import { countries } from "./countries";
 import CountrySelector from "./country-selector";
@@ -12,11 +13,11 @@ type ChallengeResponse = {
 };
 
 export default function PhoneForm() {
+  const router = useRouter();
   const [selected, setSelected] = useState(() => countries.find((country) => country.id === "IN")!);
   const [number, setNumber] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,16 +72,12 @@ export default function PhoneForm() {
         expiresAt: now + data.expires_in * 1000,
         resendAt: now + data.resend_after * 1000,
       }));
-      setSuccess(true);
+      router.push("/verify");
     } catch {
       setError("Unable to complete the request. Check your connection and try again.");
     } finally {
       setLoading(false);
     }
-  }
-
-  if (success) {
-    return <p className="login-success" role="status">Verification code requested. The verification screen is coming next.</p>;
   }
 
   return (

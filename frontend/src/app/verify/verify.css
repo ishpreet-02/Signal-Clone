@@ -1,0 +1,14 @@
+.verify-form { text-align: center; }
+.verify-phone { margin: -15px 0 28px; color: #5c616b; font-size: 16px; }
+.phone-form .verify-label { text-align: left; }
+.otp-field { position: relative; }
+.otp-boxes { display: flex; gap: 8px; }
+.otp-boxes span { flex: 1; min-width: 0; height: 56px; display: grid; place-items: center; border: 1px solid #c6cad1; border-radius: 8px; font-size: 24px; }
+.phone-form .otp-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: text; }
+.otp-field:focus-within .otp-boxes span { border-color: #3a66ed; }
+.phone-form .verify-link { margin: 20px 0 0; min-height: 0; background: none; color: #3a66ed; font-weight: 500; }
+.phone-form .verify-link:hover:not(:disabled) { background: none; text-decoration: underline; }
+.phone-form .verify-link:disabled { color: #777e87; cursor: default; }
+.verify-change { display: inline-block; margin-top: 22px; color: #3a66ed; text-decoration: none; font-size: 15px; }
+.verify-change:hover { text-decoration: underline; }
+.verify-expired { color: #bd2525; margin: 12px 0 0; font-size: 14px; }
