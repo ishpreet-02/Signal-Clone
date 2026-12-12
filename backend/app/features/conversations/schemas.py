@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_serializer
 
@@ -27,6 +28,9 @@ class ConversationResponse(BaseModel):
     latest_message_at: datetime | None
     latest_activity_at: datetime
     unread_count: int
+    message_request_status: Literal["pending", "accepted", "blocked"] | None
+    message_request_direction: Literal["incoming", "outgoing"] | None
+    message_request_blocked_by_me: bool
     created_at: datetime
     updated_at: datetime
 

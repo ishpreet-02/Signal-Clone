@@ -252,6 +252,17 @@ async def _load_conversation_responses(
                 latest_message_at=latest_message.created_at if latest_message else None,
                 latest_activity_at=activity_at,
                 unread_count=unread_counts.get(conversation.id, 0),
+                message_request_status=conversation.message_request_status,
+                message_request_direction=(
+                    "incoming"
+                    if conversation.message_requester_id != current_user_id
+                    else "outgoing"
+                )
+                if conversation.message_request_status is not None
+                else None,
+                message_request_blocked_by_me=(
+                    conversation.message_request_blocked_by_id == current_user_id
+                ),
                 created_at=conversation.created_at,
                 updated_at=conversation.updated_at,
             )
@@ -298,3 +309,77 @@ async def get_conversation(
         return None
     responses = await _load_conversation_responses(session, [conversation], user_id)
     return responses[0] if responses else None
+
+
+async def update_message_request(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    action: str,
+) -> ConversationResponse:
+    await _begin_write(session, auth)
+    try:
+        conversation = await session.scalar(
+            select(Conversation)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.type == "direct",
+                ConversationMember.user_id == auth.user.id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        if conversation is None:
+            raise ConversationOperationError(404, "Conversation not found.")
+
+        if action == "accept":
+            if (
+                conversation.message_request_status != "pending"
+                or conversation.message_requester_id == auth.user.id
+            ):
+                raise ConversationOperationError(
+                    409, "There is no incoming message request to accept."
+                )
+            conversation.message_request_status = "accepted"
+        elif action == "block":
+            if conversation.message_request_status == "blocked":
+                if conversation.message_request_blocked_by_id == auth.user.id:
+                    await session.commit()
+                    result = await get_conversation(
+                        session, auth.user.id, conversation_id
+                    )
+                    if result is None:
+                        raise ConversationOperationError(404, "Conversation not found.")
+                    return result
+                raise ConversationOperationError(409, "This conversation is blocked.")
+            if (
+                conversation.message_request_status == "pending"
+                and conversation.message_requester_id == auth.user.id
+            ):
+                raise ConversationOperationError(
+                    409, "Only the recipient can block a pending message request."
+                )
+            if conversation.message_request_status not in {"pending", "accepted"}:
+                raise ConversationOperationError(
+                    409, "There is no message request to block."
+                )
+            conversation.message_request_status = "blocked"
+            conversation.message_request_blocked_by_id = auth.user.id
+        else:
+            raise ConversationOperationError(404, "Request action not found.")
+
+        conversation.updated_at = utc_now()
+        await session.commit()
+        result = await get_conversation(session, auth.user.id, conversation_id)
+        if result is None:
+            raise ConversationOperationError(404, "Conversation not found.")
+        return result
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise

@@ -16,9 +16,27 @@ from app.features.conversations.service import (
     create_or_get_direct_conversation,
     get_conversation,
     list_conversations,
+    update_message_request,
 )
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
+
+
+@router.post("/{conversation_id}/request/{action}", response_model=ConversationResponse)
+async def post_message_request_action(
+    conversation_id: int,
+    action: str,
+    response: Response,
+    auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ConversationResponse:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await update_message_request(session, auth, conversation_id, action)
+    except ConversationOperationError as error:
+        raise HTTPException(
+            status_code=error.status_code, detail=error.detail
+        ) from error
 
 
 @router.post("/direct", response_model=ConversationResponse)

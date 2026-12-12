@@ -34,6 +34,15 @@ class Conversation(Base):
     type: Mapped[str] = mapped_column(String(10), nullable=False)
     name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     direct_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    message_request_status: Mapped[str | None] = mapped_column(
+        String(10), nullable=True
+    )
+    message_requester_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    message_request_blocked_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
