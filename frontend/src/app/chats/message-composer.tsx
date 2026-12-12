@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 type MessageComposerProps = {
   disabled?: boolean;
   busy?: boolean;
   onSend: (text: string, clientMessageId: string) => boolean | void | string | Promise<boolean | void | string>;
+  onTyping?: (typing: boolean) => void;
   onEmoji?: () => void;
   onAttachment?: () => void;
 };
@@ -19,19 +20,54 @@ function ComposerIcon({ name }: { name: "emoji" | "attachment" | "send" }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{shapes[name]}</svg>;
 }
 
-export default function MessageComposer({ disabled = false, busy = false, onSend, onEmoji, onAttachment }: MessageComposerProps) {
+export default function MessageComposer({ disabled = false, busy = false, onSend, onTyping, onEmoji, onAttachment }: MessageComposerProps) {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const pending = useRef(false);
   const clientMessageId = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingHeartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
+  const typingActive = useRef(false);
   const canSend = text.trim().length > 0 && !disabled && !busy && !submitting;
+
+  function stopTyping() {
+    if (typingTimer.current) clearTimeout(typingTimer.current);
+    if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+    typingTimer.current = null;
+    typingHeartbeat.current = null;
+    if (typingActive.current) onTyping?.(false);
+    typingActive.current = false;
+  }
+
+  useEffect(() => () => {
+    if (typingTimer.current) clearTimeout(typingTimer.current);
+    if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+    typingTimer.current = null;
+    typingHeartbeat.current = null;
+    if (typingActive.current) onTyping?.(false);
+    typingActive.current = false;
+  }, [onTyping]);
+
+  useEffect(() => {
+    function onSocketDisconnected() {
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+      typingTimer.current = null;
+      typingHeartbeat.current = null;
+      if (typingActive.current) onTyping?.(false);
+      typingActive.current = false;
+    }
+    window.addEventListener("signal:message-socket-disconnected", onSocketDisconnected);
+    return () => window.removeEventListener("signal:message-socket-disconnected", onSocketDisconnected);
+  }, [onTyping]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const message = text.trim();
     if (!message || disabled || busy || pending.current) return;
+    stopTyping();
     pending.current = true;
     setSubmitting(true);
     setError("");
@@ -66,6 +102,17 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
     if (value !== text) clientMessageId.current = null;
     setText(value);
     setError("");
+    if (value.trim() && !disabled) {
+      if (!typingActive.current) {
+        typingActive.current = true;
+        onTyping?.(true);
+        typingHeartbeat.current = setInterval(() => onTyping?.(true), 3000);
+      }
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(stopTyping, 1600);
+    } else {
+      stopTyping();
+    }
     const textarea = textareaRef.current;
     if (textarea) {
       textarea.style.height = "auto";

@@ -14,7 +14,7 @@ export type ConversationRowData = {
 
 export default function ConversationRow({ conversation }: { conversation: ConversationRowData }) {
   return (
-    <Link href={`/chats/${conversation.id}`} className={`conversation-row${conversation.selected ? " is-selected" : ""}`} aria-current={conversation.selected ? "page" : undefined}>
+    <Link href={`/chats/${conversation.id}`} className={`conversation-row${conversation.selected ? " is-selected" : ""}${conversation.unreadCount > 0 ? " has-unread" : ""}`} aria-current={conversation.selected ? "page" : undefined}>
       <span className="conversation-avatar">
         {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={48} height={48} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
       </span>

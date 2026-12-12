@@ -20,7 +20,7 @@ function dayLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" }).format(date);
 }
 
-export default function MessageList({ messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [], hasMoreOlder = false, loadingOlder = false, onLoadOlder, loading = false, error = "", onRetry, intro }: {
+export default function MessageList({ messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [], hasMoreOlder = false, loadingOlder = false, onLoadOlder, onMessageViewed, loading = false, error = "", onRetry, intro, acceptanceEvent }: {
   messages: ConversationMessage[];
   currentUserId: number | string;
   isGroup: boolean;
@@ -29,10 +29,12 @@ export default function MessageList({ messages, currentUserId, isGroup, unreadAf
   hasMoreOlder?: boolean;
   loadingOlder?: boolean;
   onLoadOlder?: () => void;
+  onMessageViewed?: (messageId: string) => void;
   loading?: boolean;
   error?: string;
   onRetry?: () => void;
   intro?: ReactNode;
+  acceptanceEvent?: { id: string; text: string; createdAt: string };
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -41,6 +43,64 @@ export default function MessageList({ messages, currentUserId, isGroup, unreadAf
   const previousCount = useRef(0);
   const prepending = useRef(false);
   const hasIntro = Boolean(intro);
+  const timeline = [
+    ...messages.map((message) => ({ kind: "message" as const, createdAt: message.createdAt, message })),
+    ...(acceptanceEvent ? [{ kind: "acceptance" as const, createdAt: acceptanceEvent.createdAt, event: acceptanceEvent }] : []),
+  ].sort((left, right) => {
+    const timeDifference = new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime();
+    if (timeDifference !== 0) return timeDifference;
+    if (left.kind === right.kind) {
+      if (left.kind === "message" && right.kind === "message") return Number(left.message.id) - Number(right.message.id);
+      return 0;
+    }
+    return left.kind === "acceptance" ? -1 : 1;
+  });
+
+  useLayoutEffect(() => {
+    const element = listRef.current;
+    if (!element || !onMessageViewed || !window.IntersectionObserver) return;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const messageId = (entry.target as HTMLElement).dataset.messageId;
+        if (!messageId) continue;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+          visible.add(messageId);
+          if (document.visibilityState === "visible") onMessageViewed(messageId);
+        } else visible.delete(messageId);
+      }
+    }, { root: element, threshold: [0.6] });
+    const observe = () => {
+      element.querySelectorAll<HTMLElement>(".message-row.is-incoming[data-message-id]")
+        .forEach((item) => observer.observe(item));
+    };
+    observe();
+    const mutationObserver = new MutationObserver(observe);
+    mutationObserver.observe(element, { childList: true, subtree: true });
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      for (const messageId of visible) onMessageViewed(messageId);
+    };
+    const onSocketConnected = () => {
+      if (document.visibilityState !== "visible") return;
+      const bounds = element.getBoundingClientRect();
+      for (const item of element.querySelectorAll<HTMLElement>(".message-row.is-incoming[data-message-id]")) {
+        const itemBounds = item.getBoundingClientRect();
+        const visibleHeight = Math.max(0, Math.min(itemBounds.bottom, bounds.bottom) - Math.max(itemBounds.top, bounds.top));
+        if (itemBounds.height > 0 && visibleHeight / itemBounds.height >= 0.6 && item.dataset.messageId) {
+          onMessageViewed(item.dataset.messageId);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("signal:message-socket-connected", onSocketConnected);
+    return () => {
+      observer.disconnect();
+      mutationObserver.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("signal:message-socket-connected", onSocketConnected);
+    };
+  }, [onMessageViewed]);
 
   useLayoutEffect(() => {
     const element = listRef.current;
@@ -53,7 +113,7 @@ export default function MessageList({ messages, currentUserId, isGroup, unreadAf
     }
     previousHeight.current = element.scrollHeight;
     previousCount.current = messages.length;
-  }, [hasIntro, messages]);
+  }, [acceptanceEvent?.id, hasIntro, messages]);
 
   function onScroll() {
     const element = listRef.current;
@@ -74,14 +134,17 @@ export default function MessageList({ messages, currentUserId, isGroup, unreadAf
         {loading && <p className="message-history-status" role="status">Loading messages…</p>}
         {error && <p className="message-history-status is-error" role="alert">{error} {onRetry && <button type="button" onClick={onRetry}>Try again</button>}</p>}
         {!loading && !error && messages.length === 0 && <p className="message-history-status">No messages yet. Send a message to start the conversation.</p>}
-        {messages.map((message, index) => {
-          const currentDay = dayKey(message.createdAt);
-          const previous = messages[index - 1];
-          const showDate = index === 0 || !previous || currentDay !== dayKey(previous.createdAt);
-          return <Fragment key={message.id}>
-            {showDate && <div className="message-date-divider"><span>{dayLabel(message.createdAt)}</span></div>}
-            <MessageBubble message={message} outgoing={message.senderId === currentUserId} groupMessage={isGroup} />
-            {message.id === unreadAfterMessageId && <div className="unread-message-divider"><span>Unread messages</span></div>}
+        {timeline.map((item, index) => {
+          const previous = timeline[index - 1];
+          const showDate = !previous || dayKey(item.createdAt) !== dayKey(previous.createdAt);
+          return <Fragment key={item.kind === "message" ? item.message.id : item.event.id}>
+            {showDate && <div className="message-date-divider"><span>{dayLabel(item.createdAt)}</span></div>}
+            {item.kind === "acceptance"
+              ? <div className="message-system-event" role="status"><span>{item.event.text}</span><time dateTime={item.event.createdAt}>{new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(item.event.createdAt))}</time></div>
+              : <>
+                <MessageBubble message={item.message} outgoing={item.message.senderId === currentUserId} groupMessage={isGroup} />
+                {item.message.id === unreadAfterMessageId && <div className="unread-message-divider"><span>Unread messages</span></div>}
+              </>}
           </Fragment>;
         })}
         {typingUsers.length > 0 && <div className="typing-indicator" role="status">

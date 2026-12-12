@@ -12,6 +12,9 @@ type ConversationHeaderProps = {
   onSearch?: () => void;
   onVoiceCall?: () => void;
   onVideoCall?: () => void;
+  currentUserId?: number;
+  onConversationChanged?: () => void;
+  onLeaveGroup?: () => void;
 };
 
 function HeaderIcon({ name }: { name: "phone" | "video" | "search" | "more" }) {
@@ -24,7 +27,7 @@ function HeaderIcon({ name }: { name: "phone" | "video" | "search" | "more" }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-export default function ConversationHeader({ conversation, onBack, onSearch, onVoiceCall, onVideoCall }: ConversationHeaderProps) {
+export default function ConversationHeader({ conversation, onBack, onSearch, onVoiceCall, onVideoCall, currentUserId, onConversationChanged, onLeaveGroup }: ConversationHeaderProps) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [comingSoon, setComingSoon] = useState("");
   return (
@@ -33,7 +36,7 @@ export default function ConversationHeader({ conversation, onBack, onSearch, onV
         {onBack && <button type="button" className="conversation-back-button" aria-label="Back to chats" onClick={onBack}>‹</button>}
         <button type="button" className="active-conversation-identity" onClick={() => setInfoOpen(true)} aria-label={`Conversation information for ${conversation.name}`}>
           <span className="active-conversation-avatar">
-            {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={42} height={42} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
+            {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={42} height={42} /> : conversation.isGroup ? <Image src="/avatars/group-default.svg" alt="" width={42} height={42} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
           </span>
           <span className="active-conversation-labels">
             <strong>{conversation.name}</strong>
@@ -47,7 +50,7 @@ export default function ConversationHeader({ conversation, onBack, onSearch, onV
           <ConversationMenu conversation={conversation} onViewInfo={() => setInfoOpen(true)} onSearch={onSearch ?? (() => setComingSoon("Conversation search"))} />
         </div>
       </header>
-      <ConversationInfoPanel conversation={conversation} open={infoOpen} onClose={() => setInfoOpen(false)} />
+      <ConversationInfoPanel key={`${conversation.id}:${conversation.updatedAt ?? ""}`} conversation={conversation} open={infoOpen} onClose={() => setInfoOpen(false)} currentUserId={currentUserId} onChanged={onConversationChanged} onLeave={onLeaveGroup} />
       <ComingSoonDialog feature={comingSoon} open={!!comingSoon} onClose={() => setComingSoon("")} />
     </>
   );
