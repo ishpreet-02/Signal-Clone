@@ -20,27 +20,29 @@ def build_engine(
     wal_enabled: bool = True,
 ) -> AsyncEngine:
     url = make_url(database_url)
+
     if url.drivername != "sqlite+aiosqlite":
         raise ValueError("Expected an asynchronous SQLite database URL.")
 
     if url.database and url.database != ":memory:":
         database_path = Path(url.database)
+
         if not database_path.is_absolute():
             database_path = BACKEND_DIR / database_path
+
         database_path.parent.mkdir(parents=True, exist_ok=True)
         url = url.set(database=database_path.as_posix())
 
-    engine = create_async_engine(
-        url,
-        connect_args={"timeout": busy_timeout_ms / 1000},
-    )
+    engine = create_async_engine(url)
 
     @event.listens_for(engine.sync_engine, "connect")
-    def configure_sqlite_connection(dbapi_connection: object, _: object) -> None:
-        cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+    def configure_sqlite(dbapi_connection, connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+
         try:
             cursor.execute("PRAGMA foreign_keys = ON")
-            cursor.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
+            cursor.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+
             if wal_enabled and url.database != ":memory:":
                 cursor.execute("PRAGMA journal_mode = WAL")
         finally:
@@ -50,14 +52,24 @@ def build_engine(
 
 
 settings = get_settings()
+
 engine = build_engine(
     settings.database_url,
     busy_timeout_ms=settings.database_busy_timeout_ms,
     wal_enabled=settings.database_wal_enabled,
 )
-async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
-    async with async_session_factory() as session:
-        yield session
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
