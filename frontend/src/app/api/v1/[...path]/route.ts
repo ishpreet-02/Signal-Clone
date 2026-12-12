@@ -11,6 +11,7 @@ const allowedEndpoints: Record<string, readonly string[]> = {
   "users/me": ["GET", "PATCH"],
   "conversations": ["GET"],
   "conversations/direct": ["POST"],
+  "conversations/groups": ["POST"],
 };
 
 const forwardedHeaders = [
@@ -61,15 +62,29 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const messagePath = path.length === 3 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "messages";
+  const receiptPath = path.length === 3 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "receipts";
   const messageRequestPath = path.length === 4 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "request" && ["accept", "block"].includes(path[3]);
+  const groupMembersPath = path.length === 3 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "members";
+  const groupMemberPath = path.length === 4 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "members" && /^[1-9][0-9]*$/.test(path[3]) &&
+    Number.isSafeInteger(Number(path[3]));
+  const groupLeavePath = path.length === 3 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "leave";
   const allowedMethods = Object.hasOwn(allowedEndpoints, endpoint)
     ? allowedEndpoints[endpoint]
-    : conversationIdPath ? ["GET"] : messagePath ? ["GET", "POST"]
-      : messageRequestPath ? ["POST"] : undefined;
-  if (!allowedMethods) return errorResponse(404, "Endpoint not found.");
-  if (!allowedMethods.includes(request.method)) {
+    : conversationIdPath ? ["GET", "PATCH"] : messagePath ? ["GET", "POST"]
+      : receiptPath || messageRequestPath ? ["POST"] : undefined;
+  const methods = allowedMethods ?? (groupMembersPath ? ["GET", "POST"] : groupMemberPath ? ["DELETE"] : groupLeavePath ? ["POST"] : undefined);
+  if (!methods) return errorResponse(404, "Endpoint not found.");
+  if (!methods.includes(request.method)) {
     return errorResponse(405, "Method not allowed.");
   }
 

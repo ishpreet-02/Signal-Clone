@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
-import { GET, PATCH, POST } from "../src/app/api/v1/[...path]/route.ts";
+import { DELETE, GET, PATCH, POST } from "../src/app/api/v1/[...path]/route.ts";
 
 process.env.BACKEND_API_URL = "http://127.0.0.1:8000";
 process.env.NODE_ENV = "test";
@@ -133,13 +133,18 @@ test("message retrieval and submission paths plus WS ticket have explicit method
   const ticket = await POST(request("auth/ws-ticket", "POST", {
     headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" }, body: "{}",
   }), context("auth", "ws-ticket"));
+  const receipt = await POST(request("conversations/12/receipts", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" }, body: "{}",
+  }), context("conversations", "12", "receipts"));
   assert.equal(history.status, 200);
   assert.equal(send.status, 200);
   assert.equal(ticket.status, 200);
+  assert.equal(receipt.status, 200);
   assert.deepEqual(seen.map(({ url, method }) => ({ url, method })), [
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/messages?limit=25", method: "GET" },
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/messages", method: "POST" },
     { url: "http://127.0.0.1:8000/api/v1/auth/ws-ticket", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/receipts", method: "POST" },
   ]);
   assert.equal(seen[1].csrf, "token");
   assert.equal(seen[2].csrf, "token");
@@ -169,6 +174,32 @@ test("message request actions allow only accept and block POST paths", async () 
   const wrongMethod = await GET(request("untrusted"), context("conversations", "12", "request", "accept"));
   assert.equal(invalidAction.status, 404);
   assert.equal(wrongMethod.status, 405);
+});
+
+test("group creation and administration proxy only approved methods", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method });
+    return Response.json({ ok: true });
+  });
+  const responses = [];
+  responses.push(await POST(request("conversations/groups", "POST", { body: "{}" }), context("conversations", "groups")));
+  responses.push(await GET(request("conversations/12/members"), context("conversations", "12", "members")));
+  responses.push(await POST(request("conversations/12/members", "POST", { body: "{}" }), context("conversations", "12", "members")));
+  responses.push(await DELETE(request("conversations/12/members/3", "DELETE"), context("conversations", "12", "members", "3")));
+  responses.push(await POST(request("conversations/12/leave", "POST", { body: "{}" }), context("conversations", "12", "leave")));
+  responses.push(await PATCH(request("conversations/12", "PATCH", { body: "{}" }), context("conversations", "12")));
+  assert.ok(responses.every((response) => response.status === 200));
+  assert.deepEqual(seen, [
+    { url: "http://127.0.0.1:8000/api/v1/conversations/groups", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/members", method: "GET" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/members", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/members/3", method: "DELETE" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/leave", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12", method: "PATCH" },
+  ]);
+  const rejected = await POST(request("conversations/12/members/3", "POST"), context("conversations", "12", "members", "3"));
+  assert.equal(rejected.status, 405);
 });
 
 for (const status of [401, 403, 422, 429]) {
