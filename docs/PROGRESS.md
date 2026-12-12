@@ -75,7 +75,7 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 1D.2 — Authenticated user profile APIs: implemented and automated tests passed.**
+**Phase 1D.3 — Logout and session revocation: implemented and automated tests passed.**
 
 - Implemented session-bound HMAC CSRF tokens, `GET /api/v1/auth/csrf`, a CSRF
   token in successful OTP verification responses, and a reusable authenticated
@@ -95,8 +95,19 @@ Phase 1B results observed in this environment:
   check passed (38 files), and Alembic detected no new upgrade operations.
   Pytest includes the Phase 1D.1 CSRF tests. The existing Python environment
   required execution outside the sandbox.
-- Manual profile endpoint verification remains pending. Next proposed phase:
-  logout and session revocation, when directed by the user.
+- Phase 1D.3 adds CSRF-protected `POST /api/v1/auth/logout`, committing the
+  current session's revocation before clearing the authentication cookie.
+  Other sessions remain active. Changed `backend/app/features/auth/router.py`,
+  `backend/app/features/auth/service.py`, `backend/app/main.py`,
+  `backend/tests/test_authentication.py`, and this progress record.
+- Latest actual checks: 72 pytest tests passed, Ruff lint and formatting checks
+  passed (38 files), and Alembic detected no new upgrade operations. Tests
+  cover revocation, cookie attributes, other sessions, authorization failures,
+  and failed persistence. Manual logout and profile verification remain pending.
+- The planned authentication backend phases through logout are implemented;
+  automated checks pass, while manual end-to-end verification remains pending.
+  Next proposed phase: Phase 2A — Next.js same-origin REST proxy, when directed
+  by the user.
 
 ## Roadmap
 

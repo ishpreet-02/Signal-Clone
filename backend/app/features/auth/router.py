@@ -3,7 +3,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,7 @@ from app.database.connection import get_db
 from app.features.auth.dependencies import (
     AuthenticationContext,
     get_current_authentication,
+    require_csrf_protection,
     require_trusted_origin,
     resolve_authentication,
 )
@@ -37,6 +38,7 @@ from app.features.auth.service import (
     OTPVerificationFailure,
     begin_verification_transaction,
     request_otp,
+    revoke_session,
     verify_otp,
 )
 from app.features.users.service import is_profile_complete
@@ -199,3 +201,32 @@ async def get_csrf_token(
             headers=NO_STORE_HEADERS,
         ) from exc
     return JSONResponse(content={"csrf_token": token}, headers=NO_STORE_HEADERS)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    auth: AuthenticationContext = Depends(require_csrf_protection),
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    try:
+        await revoke_session(session, auth.session)
+    except Exception:
+        await session.rollback()
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Unable to log out."},
+            headers=NO_STORE_HEADERS,
+        )
+
+    response = Response(
+        status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS
+    )
+    response.delete_cookie(
+        key=settings.auth_cookie_name,
+        path="/",
+        secure=settings.auth_cookie_secure,
+        httponly=True,
+        samesite="lax",
+    )
+    return response

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.time import utc_now
-from app.features.auth.models import OTPChallenge
+from app.features.auth.models import OTPChallenge, Session
 from app.features.users.models import User
 
 
@@ -19,6 +19,12 @@ class OTPRateLimitError(Exception):
         self.detail = detail
         self.retry_after = retry_after
         super().__init__(detail)
+
+
+async def revoke_session(session: AsyncSession, auth_session: Session) -> None:
+    """Persist revocation of one authenticated session."""
+    auth_session.revoked_at = utc_now()
+    await session.commit()
 
 
 class OTPVerificationFailure(StrEnum):

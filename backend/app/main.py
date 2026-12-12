@@ -32,13 +32,14 @@ async def add_otp_cache_control(request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        if request.url.path != "/api/v1/users/me":
+        if request.url.path not in {"/api/v1/users/me", "/api/v1/auth/logout"}:
             raise
         response = JSONResponse(status_code=500, content={"detail": "Request failed."})
     if request.url.path in {
         "/api/v1/auth/request-otp",
         "/api/v1/auth/verify-otp",
         "/api/v1/auth/csrf",
+        "/api/v1/auth/logout",
         "/api/v1/users/me",
     }:
         response.headers["Cache-Control"] = "no-store"

@@ -8,7 +8,7 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.database.models  # noqa: F401
 from app.core.config import Settings, get_settings
@@ -419,3 +419,125 @@ def test_csrf_generation_failure_rolls_back_login(auth_context, monkeypatch):
             assert await session.scalar(select(func.count()).select_from(Session)) == 0
 
     asyncio.run(inspect())
+
+
+def test_logout_revokes_only_current_session_and_clears_cookie(auth_context):
+    client, factory, settings = auth_context
+    first_login = verify(client, challenge(factory))
+    assert first_login.status_code == 200
+    first_token = client.cookies[settings.auth_cookie_name]
+    first_claims = decode_token(first_token, settings)
+
+    client.cookies.clear()
+    second_login = verify(client, challenge(factory))
+    assert second_login.status_code == 200
+    second_token = client.cookies[settings.auth_cookie_name]
+    second_claims = decode_token(second_token, settings)
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": second_login.json()["csrf_token"]}
+    response = client.post("/api/v1/auth/logout", headers=headers)
+    assert response.status_code == 204
+    assert response.content == b""
+    assert response.headers["cache-control"] == "no-store"
+    cookie = response.headers["set-cookie"].lower()
+    assert "max-age=0" in cookie and "path=/" in cookie
+    assert "httponly" in cookie and "samesite=lax" in cookie
+    assert "domain=" not in cookie and "secure" not in cookie
+    assert settings.auth_cookie_name not in client.cookies
+
+    async def inspect():
+        async with factory() as session:
+            first = await session.get(Session, first_claims.session_id)
+            second = await session.get(Session, second_claims.session_id)
+            assert first.revoked_at is None
+            assert second.revoked_at is not None
+            assert await session.get(User, first_claims.user_id) is not None
+
+    asyncio.run(inspect())
+    client.cookies.clear()
+    client.cookies.set(settings.auth_cookie_name, second_token)
+    assert client.get("/test-auth").status_code == 401
+    assert client.get("/api/v1/auth/csrf").status_code == 401
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 401
+    client.cookies.clear()
+    client.cookies.set(settings.auth_cookie_name, first_token)
+    assert client.get("/test-auth").status_code == 200
+    assert client.get("/api/v1/auth/csrf").status_code == 200
+
+
+def test_logout_authorization_failures_preserve_session(auth_context):
+    client, factory, settings = auth_context
+    response = client.post("/api/v1/auth/logout")
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+    client.cookies.set(settings.auth_cookie_name, "invalid")
+    assert client.post("/api/v1/auth/logout").status_code == 401
+    client.cookies.clear()
+    login = verify(client, challenge(factory))
+    csrf_token = login.json()["csrf_token"]
+    claims = decode_token(client.cookies[settings.auth_cookie_name], settings)
+    for headers in (
+        {"Origin": ORIGIN},
+        {"Origin": ORIGIN, "X-CSRF-Token": "invalid"},
+        {"Origin": "https://untrusted.example", "X-CSRF-Token": csrf_token},
+    ):
+        response = client.post("/api/v1/auth/logout", headers=headers)
+        assert response.status_code == 403
+        assert response.headers["cache-control"] == "no-store"
+        assert "set-cookie" not in response.headers
+
+    async def inspect():
+        async with factory() as session:
+            record = await session.get(Session, claims.session_id)
+            assert record.revoked_at is None
+
+    asyncio.run(inspect())
+    assert client.get("/test-auth").status_code == 200
+
+
+def test_logout_commit_failure_preserves_session_and_cookie(auth_context, monkeypatch):
+    client, factory, settings = auth_context
+    login = verify(client, challenge(factory))
+    claims = decode_token(client.cookies[settings.auth_cookie_name], settings)
+
+    async def fail_commit(self):
+        raise RuntimeError("database failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", fail_commit)
+        response = client.post(
+            "/api/v1/auth/logout",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": login.json()["csrf_token"]},
+        )
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert "set-cookie" not in response.headers
+    assert client.get("/test-auth").status_code == 200
+
+    async def inspect():
+        async with factory() as session:
+            record = await session.get(Session, claims.session_id)
+            assert record.revoked_at is None
+
+    asyncio.run(inspect())
+
+
+def test_logout_clears_secure_cookie_with_matching_attributes(auth_context):
+    client, factory, settings = auth_context
+    settings.app_env = "production"
+    settings.auth_cookie_secure = True
+    login = verify(client, challenge(factory))
+    assert login.status_code == 200
+    token = client.cookies[settings.auth_cookie_name]
+    response = client.post(
+        "/api/v1/auth/logout",
+        headers={
+            "Origin": ORIGIN,
+            "X-CSRF-Token": login.json()["csrf_token"],
+            "Cookie": f"{settings.auth_cookie_name}={token}",
+        },
+    )
+    assert response.status_code == 204
+    cookie = response.headers["set-cookie"].lower()
+    assert "secure" in cookie and "httponly" in cookie
+    assert "samesite=lax" in cookie and "path=/" in cookie
+    assert "max-age=0" in cookie and "domain=" not in cookie
