@@ -3,7 +3,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,14 +11,22 @@ from app.core.config import Settings, get_settings
 from app.core.security import (
     AuthenticationConfigurationError,
     create_token,
+    csrf_token_for_session,
     require_auth_configuration,
+    require_csrf_configuration,
 )
 from app.core.time import utc_now
 from app.database.connection import get_db
-from app.features.auth.dependencies import resolve_authentication
+from app.features.auth.dependencies import (
+    AuthenticationContext,
+    get_current_authentication,
+    require_trusted_origin,
+    resolve_authentication,
+)
 from app.features.auth.models import Session
 from app.features.auth.schemas import (
     AuthenticatedUserResponse,
+    CSRFTokenResponse,
     OTPRequest,
     OTPRequestResponse,
     OTPVerificationRequest,
@@ -35,18 +43,6 @@ from app.features.auth.service import (
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
-
-
-def require_trusted_origin(
-    origin: str | None = Header(default=None),
-    settings: Settings = Depends(get_settings),
-) -> None:
-    if origin is None or origin == "null" or origin not in settings.trusted_origins:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Request origin is not allowed.",
-            headers=NO_STORE_HEADERS,
-        )
 
 
 @router.post(
@@ -101,6 +97,8 @@ async def verify_otp_endpoint(
         raise HTTPException(status_code=415, detail="JSON content is required.")
     try:
         require_auth_configuration(settings)
+        # Validate before changing the challenge or creating a session.
+        require_csrf_configuration(settings)
     except AuthenticationConfigurationError as exc:
         raise HTTPException(
             status_code=503, detail="Authentication unavailable."
@@ -149,10 +147,12 @@ async def verify_otp_endpoint(
             expires_at=expires_at,
             settings=settings,
         )
+        csrf_token = csrf_token_for_session(db_session.id, settings)
         response_data = OTPVerificationResponse(
             is_new_user=result.account_created,
             profile_complete=bool(result.user.display_name),
             expires_in=settings.jwt_expire_minutes * 60,
+            csrf_token=csrf_token,
             user=AuthenticatedUserResponse(
                 id=result.user.id,
                 phone_number=result.user.phone_number,
@@ -182,3 +182,19 @@ async def verify_otp_endpoint(
         path="/",
     )
     return response
+
+
+@router.get("/csrf", response_model=CSRFTokenResponse)
+async def get_csrf_token(
+    auth: AuthenticationContext = Depends(get_current_authentication),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    try:
+        token = csrf_token_for_session(auth.session.id, settings)
+    except AuthenticationConfigurationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication unavailable.",
+            headers=NO_STORE_HEADERS,
+        ) from exc
+    return JSONResponse(content={"csrf_token": token}, headers=NO_STORE_HEADERS)

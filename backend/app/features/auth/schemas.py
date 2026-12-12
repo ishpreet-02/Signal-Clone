@@ -51,3 +51,8 @@ class OTPVerificationResponse(BaseModel):
     profile_complete: bool
     expires_in: int
     user: AuthenticatedUserResponse
+    csrf_token: str
+
+
+class CSRFTokenResponse(BaseModel):
+    csrf_token: str

@@ -28,7 +28,11 @@ app = FastAPI(
 @app.middleware("http")
 async def add_otp_cache_control(request, call_next):
     response = await call_next(request)
-    if request.url.path in {"/api/v1/auth/request-otp", "/api/v1/auth/verify-otp"}:
+    if request.url.path in {
+        "/api/v1/auth/request-otp",
+        "/api/v1/auth/verify-otp",
+        "/api/v1/auth/csrf",
+    }:
         response.headers["Cache-Control"] = "no-store"
     return response
 

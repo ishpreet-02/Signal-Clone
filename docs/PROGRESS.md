@@ -34,13 +34,24 @@
 - Corrected two Phase 1B expired/consumed test assertions to inspect typed
   result failures and verify they return no user or account creation.
 
+### Phase 1C — JWT, HttpOnly cookies and persistent sessions
+
+- Status: complete and verified. The user confirmed successful corrected
+  authentication tests and manual OTP authentication.
+- The public OTP verification endpoint, HS256 JWT creation and validation,
+  HttpOnly cookies, persistent sessions, and a reusable authentication
+  dependency are implemented. Verification, session creation, and replacement
+  session revocation share a SQLite transaction.
+- The authentication test clears cookies between credential scenarios and
+  checks valid credentials between the revocation and expiry cases.
+
 ## Latest user-verified results
 
 The following results were supplied by the user and were not executed during
 this documentation task:
 
-- Pytest: 37 passed after the Phase 1B assertion correction, as confirmed by
-  the user.
+- Pytest: 45 passed after the Phase 1C authentication test correction, as
+  confirmed by the user.
 - Ruff lint: passed.
 - Ruff formatting: 30 files formatted.
 - Alembic: no new upgrade operations detected.
@@ -64,32 +75,24 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 1C — implemented; runtime verification pending.**
+**Phase 1D.1 — CSRF protection.**
 
-- Added the public OTP verification endpoint, HS256 JWT creation and validation,
-  HttpOnly cookies, persistent session creation, and a reusable authentication
-  dependency. Successful verification and session creation share one SQLite
-  transaction; replacement of an existing valid browser session revokes it in
-  that transaction.
-- Files: `backend/app/core/config.py`, `backend/app/core/security.py`,
+- Implemented session-bound HMAC CSRF tokens, `GET /api/v1/auth/csrf`, a CSRF
+  token in successful OTP verification responses, and a reusable authenticated
+  write dependency enforcing exact Origin and `X-CSRF-Token` validation.
+- Changed `backend/app/core/config.py`, `backend/app/core/security.py`,
   `backend/app/features/auth/dependencies.py`, `router.py`, `schemas.py`,
   `backend/app/main.py`, `backend/.env.example`, and
-  `backend/tests/test_authentication.py`. A local signing secret was generated
-  in the ignored `backend/.env` file.
-- Native Ruff lint passed and formatting reported 34 files formatted. Pytest and
-  Alembic check could not start because this environment cannot access the
-  existing virtual environment's Python interpreter. Full runtime verification
-  remains required on the user's machine; no Phase 1C test pass is claimed.
-- The user reported 44 tests passed and one cookie-conflict test failed; Ruff,
-  pip check, and Alembic check passed locally. The authentication test now clears
-  cookies between credential scenarios and verifies a valid credential before
-  the separate revocation and expiry checks. This correction changes
-  `backend/tests/test_authentication.py` and this progress record.
-- After the correction, native Ruff lint and format checks passed (34 files).
-  Pytest could not start here because the virtual environment interpreter is
-  inaccessible. User-side verification of the expected 45 passing tests remains
-  pending.
-- Next proposed phase: Phase 1D, after Phase 1C verification and user direction.
+  `backend/tests/test_authentication.py`. A separate local CSRF secret was
+  generated in ignored `backend/.env`.
+- **Awaiting runtime verification:** this environment cannot start the existing
+  virtual-environment Python interpreter, so pytest and Alembic check could not
+  run. The user's earlier 45-test result predates these changes.
+- Native Ruff lint and format checks passed (34 files). The new isolated tests
+  cover token retrieval, session binding, protected writes, Origin validation,
+  inactive sessions, secret configuration, and login rollback.
+- Next proposed task: Phase 1D profile management and logout, after Phase 1D.1
+  is verified and the user directs the next phase.
 
 ## Roadmap
 

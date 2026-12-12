@@ -12,13 +12,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import app.database.models  # noqa: F401
 from app.core.config import Settings, get_settings
-from app.core.security import create_token, decode_token
+from app.core.security import create_token, csrf_token_for_session, decode_token
 from app.core.time import utc_now
 from app.database.base import Base
 from app.database.connection import build_engine, get_db
 from app.features.auth.dependencies import (
     AuthenticationContext,
     get_current_authentication,
+    require_csrf_protection,
 )
 from app.features.auth.models import OTPChallenge, Session
 from app.features.auth.router import router
@@ -27,13 +28,19 @@ from app.features.users.models import User
 ORIGIN = "http://localhost:3000"
 PHONE = "+12025550101"
 TEST_KEY = "test-only-signing-key-with-at-least-32-bytes"
+TEST_CSRF_KEY = "test-only-csrf-key-with-at-least-32-bytes"
 
 
 @pytest.fixture
 def auth_context(tmp_path) -> Iterator[tuple]:
     engine = build_engine(f"sqlite+aiosqlite:///{(tmp_path / 'auth.db').as_posix()}")
     factory = async_sessionmaker(engine, expire_on_commit=False)
-    settings = Settings(_env_file=None, jwt_secret_key=TEST_KEY, mock_otp="123456")
+    settings = Settings(
+        _env_file=None,
+        jwt_secret_key=TEST_KEY,
+        csrf_secret_key=TEST_CSRF_KEY,
+        mock_otp="123456",
+    )
 
     async def initialize() -> None:
         async with engine.begin() as connection:
@@ -51,6 +58,12 @@ def auth_context(tmp_path) -> Iterator[tuple]:
     @app.get("/test-auth")
     async def test_auth(
         auth: AuthenticationContext = Depends(get_current_authentication),  # noqa: B008
+    ):
+        return {"user_id": auth.user.id}
+
+    @app.post("/test-protected")
+    async def test_protected(
+        auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
     ):
         return {"user_id": auth.user.id}
 
@@ -266,3 +279,143 @@ def test_concurrent_verifications_create_one_session(auth_context):
             assert await session.scalar(select(func.count()).select_from(Session)) == 1
 
     asyncio.run(check_count())
+
+
+def test_csrf_retrieval_and_session_bound_write(auth_context):
+    client, factory, settings = auth_context
+    missing_auth = client.get("/api/v1/auth/csrf")
+    assert missing_auth.status_code == 401
+    assert missing_auth.headers["cache-control"] == "no-store"
+    assert client.post("/test-protected").status_code == 401
+
+    login = verify(client, challenge(factory))
+    assert login.status_code == 200
+    first_token = login.json()["csrf_token"]
+    assert "access_token" not in login.json()
+    retrieval = client.get("/api/v1/auth/csrf")
+    assert retrieval.status_code == 200
+    assert retrieval.headers["cache-control"] == "no-store"
+    assert retrieval.json()["csrf_token"] == first_token
+    assert client.get("/api/v1/auth/csrf").json()["csrf_token"] == first_token
+
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": first_token}
+    assert client.post("/test-protected", headers=headers).status_code == 200
+    assert client.post("/test-protected", headers={"Origin": ORIGIN}).status_code == 403
+    assert (
+        client.post(
+            "/test-protected", headers={"Origin": ORIGIN, "X-CSRF-Token": "invalid"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/test-protected", headers={"X-CSRF-Token": first_token}
+        ).status_code
+        == 403
+    )
+    for origin in ("null", "https://untrusted.example"):
+        assert (
+            client.post(
+                "/test-protected",
+                headers={"Origin": origin, "X-CSRF-Token": first_token},
+            ).status_code
+            == 403
+        )
+
+    first_claims = decode_token(client.cookies[settings.auth_cookie_name], settings)
+    client.cookies.clear()
+    second_login = verify(client, challenge(factory))
+    assert second_login.status_code == 200
+    second_token = second_login.json()["csrf_token"]
+    second_claims = decode_token(client.cookies[settings.auth_cookie_name], settings)
+    assert first_claims.session_id != second_claims.session_id
+    assert first_token == csrf_token_for_session(first_claims.session_id, settings)
+    assert second_token != first_token
+    assert client.post("/test-protected", headers=headers).status_code == 403
+    assert (
+        client.post(
+            "/test-protected", headers={"Origin": ORIGIN, "X-CSRF-Token": second_token}
+        ).status_code
+        == 200
+    )
+
+
+@pytest.mark.parametrize("state", ["revoked", "expired"])
+def test_inactive_sessions_cannot_retrieve_or_use_csrf(auth_context, state):
+    client, factory, settings = auth_context
+    login = verify(client, challenge(factory))
+    csrf_token = login.json()["csrf_token"]
+    claims = decode_token(client.cookies[settings.auth_cookie_name], settings)
+
+    async def deactivate():
+        async with factory() as session:
+            record = await session.get(Session, claims.session_id)
+            if state == "revoked":
+                record.revoked_at = utc_now()
+            else:
+                record.expires_at = utc_now() - timedelta(seconds=1)
+            await session.commit()
+
+    asyncio.run(deactivate())
+    assert client.get("/api/v1/auth/csrf").status_code == 401
+    assert (
+        client.post(
+            "/test-protected", headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token}
+        ).status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize("key", ["", "short", TEST_KEY])
+def test_invalid_csrf_secret_fails_without_consuming_challenge(auth_context, key):
+    client, factory, settings = auth_context
+    challenge_id = challenge(factory)
+    settings.csrf_secret_key = key
+    assert verify(client, challenge_id).status_code == 503
+
+    async def inspect():
+        async with factory() as session:
+            record = await session.get(OTPChallenge, challenge_id)
+            assert record.consumed_at is None
+            assert await session.scalar(select(func.count()).select_from(User)) == 0
+            assert await session.scalar(select(func.count()).select_from(Session)) == 0
+
+    asyncio.run(inspect())
+
+
+def test_csrf_configuration_failure_on_active_session(auth_context):
+    client, factory, settings = auth_context
+    login = verify(client, challenge(factory))
+    assert login.status_code == 200
+    csrf_token = login.json()["csrf_token"]
+    settings.csrf_secret_key = ""
+    response = client.get("/api/v1/auth/csrf")
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert (
+        client.post(
+            "/test-protected",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token},
+        ).status_code
+        == 503
+    )
+
+
+def test_csrf_generation_failure_rolls_back_login(auth_context, monkeypatch):
+    client, factory, _ = auth_context
+    challenge_id = challenge(factory)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("token generation failed")
+
+    monkeypatch.setattr("app.features.auth.router.csrf_token_for_session", fail)
+    assert verify(client, challenge_id).status_code == 500
+
+    async def inspect():
+        async with factory() as session:
+            record = await session.get(OTPChallenge, challenge_id)
+            assert record.consumed_at is None
+            assert await session.scalar(select(func.count()).select_from(User)) == 0
+            assert await session.scalar(select(func.count()).select_from(Session)) == 0
+
+    asyncio.run(inspect())

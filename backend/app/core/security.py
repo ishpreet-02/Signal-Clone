@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
+from hmac import compare_digest
+from hmac import new as hmac_new
 from uuid import UUID
 
 import jwt
@@ -24,6 +27,32 @@ def require_auth_configuration(settings: Settings) -> str:
     if settings.app_env == "production" and not settings.auth_cookie_secure:
         raise AuthenticationConfigurationError("Secure cookies required in production.")
     return key
+
+
+def require_csrf_configuration(settings: Settings) -> bytes:
+    key = settings.csrf_secret_key
+    if (
+        len(key.encode("utf-8")) < 32
+        or not key.strip()
+        or compare_digest(key.encode("utf-8"), settings.jwt_secret_key.encode("utf-8"))
+    ):
+        raise AuthenticationConfigurationError("CSRF signing key is not configured.")
+    return key.encode("utf-8")
+
+
+def csrf_token_for_session(session_id: UUID, settings: Settings) -> str:
+    key = require_csrf_configuration(settings)
+    message = f"signal-csrf-v1:{session_id}".encode()
+    return hmac_new(key, message, sha256).hexdigest()
+
+
+def validate_csrf_token(token: str, session_id: UUID, settings: Settings) -> bool:
+    expected = csrf_token_for_session(session_id, settings)
+    # Compare ASCII bytes to reject malformed Unicode safely.
+    try:
+        return compare_digest(token.encode("ascii"), expected.encode("ascii"))
+    except UnicodeEncodeError:
+        return False
 
 
 def create_token(
