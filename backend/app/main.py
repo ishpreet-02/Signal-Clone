@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.database.connection import engine
 from app.features.auth.router import router as auth_router
 from app.features.contacts.router import router as contacts_router
+from app.features.conversations.router import router as conversations_router
 from app.features.users.router import router as users_router
 
 settings = get_settings()
@@ -43,7 +44,7 @@ async def add_otp_cache_control(request, call_next):
         "/api/v1/auth/logout",
         "/api/v1/users/me",
     } or request.url.path.startswith(
-        ("/api/v1/contacts", "/api/v1/users/search")
+        ("/api/v1/contacts", "/api/v1/users/search", "/api/v1/conversations")
     ):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -51,6 +52,7 @@ async def add_otp_cache_control(request, call_next):
 
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(contacts_router, prefix="/api/v1")
+app.include_router(conversations_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 
 
