@@ -1,9 +1,26 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
+from app.core.config import get_settings
+from app.database.connection import engine
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    await engine.dispose()
+
+
 app = FastAPI(
-    title="Signal Clone API",
+    title=settings.app_name,
     description="Backend API for the Signal Clone messaging platform.",
     version="0.1.0",
+    debug=settings.debug,
+    lifespan=lifespan,
 )
 
 
