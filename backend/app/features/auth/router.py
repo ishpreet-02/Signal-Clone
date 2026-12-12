@@ -41,6 +41,7 @@ from app.features.auth.service import (
     revoke_session,
     verify_otp,
 )
+from app.features.auth.websocket_tickets import TicketRateLimitError, ticket_store
 from app.features.users.service import is_profile_complete
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -201,6 +202,21 @@ async def get_csrf_token(
             headers=NO_STORE_HEADERS,
         ) from exc
     return JSONResponse(content={"csrf_token": token}, headers=NO_STORE_HEADERS)
+
+
+@router.post("/ws-ticket")
+async def create_websocket_ticket(
+    auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
+) -> JSONResponse:
+    try:
+        ticket = await ticket_store.issue(auth.user.id, auth.session.id)
+    except TicketRateLimitError:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={"detail": "Too many connection attempts. Try again shortly."},
+            headers={**NO_STORE_HEADERS, "Retry-After": "60"},
+        )
+    return JSONResponse(content={"ticket": ticket}, headers=NO_STORE_HEADERS)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
