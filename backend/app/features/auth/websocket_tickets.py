@@ -1,5 +1,5 @@
-import asyncio
 import secrets
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -26,12 +26,12 @@ class TicketStore:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._tickets: dict[str, WebSocketTicket] = {}
         self._issuance: dict[UUID, deque[float]] = {}
-        self._lock = asyncio.Lock()
+        self._lock = threading.Lock()
         self._clock = clock
 
     async def issue(self, user_id: int, session_id: UUID) -> str:
         now = self._clock()
-        async with self._lock:
+        with self._lock:
             self._tickets = {
                 key: value
                 for key, value in self._tickets.items()
@@ -69,7 +69,7 @@ class TicketStore:
 
     async def consume(self, ticket: str) -> WebSocketTicket | None:
         now = self._clock()
-        async with self._lock:
+        with self._lock:
             item = self._tickets.pop(ticket, None)
             if item is None or item.expires_at <= now:
                 return None
