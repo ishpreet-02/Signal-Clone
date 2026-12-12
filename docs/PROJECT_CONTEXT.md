@@ -1,0 +1,95 @@
+# Project Context
+
+## Goal
+
+Build a functional, responsive, Signal-inspired messaging website for the
+Scaler AI Labs SDE Fullstack assignment.
+
+## Requirements summary
+
+This is a working summary pending cross-check against the original assignment,
+which is not stored in this repository. Required outcomes discussed so far are:
+
+- Mock-OTP registration/login, profile, persisted session, and logout.
+- Contact addition/search, conversation activity ordering, previews, and unread
+  indicators.
+- Persistent direct messaging, real-time delivery, timestamps, receipts, typing,
+  online/last-seen presence, groups, membership, and admin permissions.
+- Signal Desktop-inspired UI with responsive browser layouts, forms, modals,
+  search, filters, notifications, settings/placeholders, and realistic fictional
+  sample data.
+- Public GitHub repository, setup/architecture/database/API documentation, and
+  a deployed website.
+
+These are not claims of completed functionality.
+
+## Approved stack and architecture
+
+- Frontend: Next.js 16, React, TypeScript, Tailwind CSS, App Router.
+- Backend: Python 3.13, FastAPI, Pydantic Settings.
+- Persistence: SQLite, SQLAlchemy asyncio, aiosqlite, Alembic.
+- Architecture: feature-based modular monolith (`backend/app/features`).
+
+## Repository structure
+
+```text
+frontend/                 Next.js application; source is under src/app/
+backend/
+  app/core/               settings and UTC time utility
+  app/database/           engine/session, declarative base, model registry
+  app/features/           auth, users, contacts, conversations, messages
+  alembic/                async Alembic environment and migrations
+  tests/                  database, model, health, and OTP-request tests
+docs/                     project context, progress, and decisions
+```
+
+`frontend/AGENTS.md` contains Next.js-generated version-specific agent rules;
+read it before frontend changes.
+
+## Database
+
+The initial Alembic revision is `0001_core_schema`. Models are registered by
+`backend/app/database/models.py`:
+
+| Table | Purpose |
+| --- | --- |
+| `users` | Phone-identified profiles and last-seen timestamps. |
+| `otp_challenges` | OTP issuance, expiry, consumption, and attempt tracking. |
+| `sessions` | Active/revoked authenticated-session records. |
+| `contacts` | Directional user contact relationships. |
+| `conversations` | Direct and group conversation metadata. |
+| `conversation_members` | Conversation membership and group roles. |
+| `messages` | Persistent conversation messages. |
+| `message_receipts` | Per-user delivery/read receipt timestamps. |
+
+## Local commands
+
+From Windows CMD:
+
+```cmd
+cd backend
+.venv\Scripts\activate.bat
+python -m pip install -r requirements-dev.txt
+python -m alembic upgrade head
+python -m uvicorn app.main:app --reload
+python -m pytest -v
+python -m ruff check .
+python -m ruff format --check .
+python -m alembic check
+```
+
+Frontend commands:
+
+```cmd
+cd frontend
+npm install
+npm run dev
+npm run lint
+npm run build
+```
+
+## Scope and limitations
+
+Mock OTP does not prove phone ownership. Signal Protocol encryption is not
+implemented. Native mobile/desktop apps are out of scope. Optional features are
+considered only after mandatory requirements. Deployment provider is unresolved.
