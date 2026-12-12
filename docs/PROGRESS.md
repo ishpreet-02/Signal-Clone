@@ -84,7 +84,7 @@ Phase 1B results observed in this environment:
 
 ## Latest implementation status
 
-**Phase 2D — Authentication integration: implemented; browser verification pending.**
+**Phase 7 + Post-Phase 7 backend stabilization: backend suite (106 passed) and Alembic migrations (`0004_group_avatar`) verified; live multi-browser verification awaiting manual run; next proposed phase: Phase 8.**
 
 ### Instant-navigation correction
 
@@ -294,11 +294,14 @@ change the Phase 4 contact or conversation contracts.
   to `frontend/.env.example`; ignored local `frontend/.env.local` now points to
   `ws://127.0.0.1:8000/ws` for development.
 - **5E — Reconnect and synchronization:** the client requests a fresh ticket on
-  each attempt, reconnects with capped exponential delays and a 10-attempt
-  bound, stops when authentication is invalidated, and synchronizes gaps using
-  the `after_id` REST cursor after every successful reconnect. It refreshes the
-  sidebar, merges events with history without duplicates, and ignores stale
-  conversation responses.
+  each attempt, reconnects with capped exponential delays, honors `Retry-After`,
+  retries promptly when the browser comes online, stops when authentication is
+  invalidated, and synchronizes gaps using the `after_id` REST cursor after
+  every successful reconnect. It refreshes the sidebar, merges events with
+  history without duplicates, and ignores stale conversation/user responses.
+  One provider in the persistent `/chats` route layout owns the socket across
+  the empty workspace and conversation routes, so new conversations and
+  request-state changes reach the sidebar even when no conversation is open.
 - **REST and WebSocket contract:** message POST body is
   `{"client_message_id":"<uuid>","content":"..."}` and returns the
   persisted message. The history response contains `messages`, `has_more`,
@@ -322,22 +325,24 @@ change the Phase 4 contact or conversation contracts.
   `frontend/src/app/chats/{use-message-socket.ts,conversation-route.tsx,
   conversation-sidebar.tsx}`. Shared registration/configuration is in
   `backend/app/main.py` and ignored `frontend/.env.local`; cross-checkpoint
-  backend coverage is in `backend/tests/test_messages.py`.
-- **Actual checks in this environment:** frontend `npm run lint`,
-  `npx tsc --noEmit`, and `npm run build` passed. The Node proxy suite passed
-  (15 tests; Node emitted the existing module-type warning). Backend Ruff lint
-  passed and Ruff format check passed (52 Python files). The
-  baseline before implementation also passed these frontend checks and the
-  original 14 proxy tests. The backend `.venv` Python executable cannot be
-  launched by Windows (`Unable to create process ... The file cannot be
-  accessed by the system`); therefore backend pytest, pip check, Alembic check,
-  actual SQLite row inspection, and backend runtime/API tests remain pending.
-  The browser automation host is unavailable here, so two-browser delivery,
-  reconnect, refresh/history, authorization, and logout behavior remain
-  awaiting manual verification. No backend behavior is reported as runtime
-  verified from the authored tests alone.
+-  backend coverage is in `backend/tests/test_messages.py`.
+- **Actual checks in this environment:** after the integration correction,
+  frontend `npm run lint`, `npx tsc --noEmit`, and `npm run build` passed. The
+  first production build exposed a Next.js prerender issue because the shared
+  socket provider called `usePathname()` outside Suspense; the fixture-route
+  exclusion now checks `window.location.pathname` only for the client socket
+  effect, and the production build then passed. The Node proxy suite passed
+  (16 tests; Node emitted the existing module-type warning). Backend pytest,
+  Ruff lint/format, pip check, and Alembic check were each attempted, but could
+  not start because both the WindowsApps `python.exe` alias and backend `.venv`
+  Python executable are inaccessible. Therefore backend automated tests,
+  migration application/schema comparison, database inspection, and API/runtime
+  behavior remain pending. No backend behavior is reported as runtime verified
+  from authored tests alone. Two-browser delivery and recovery testing also
+  remain awaiting user-side verification.
 - **Manual verification when Python/browser access is available:** from
-  `backend`, run `python -m alembic upgrade head`, then
+  `backend`, run `python -m alembic upgrade head` (applies
+  `0003_message_request_accepted_at`), then
   `python -m uvicorn app.main:app --reload`; from `frontend`, set
   `NEXT_PUBLIC_BACKEND_WS_URL=ws://127.0.0.1:8000/ws` in ignored `.env.local`
   and run `npm run dev` (use `wss://<backend-host>/ws` in production). Sign in
@@ -348,8 +353,8 @@ change the Phase 4 contact or conversation contracts.
   `message_receipts` in the configured SQLite database and verify that an
   unrelated user receives 404 and a logged-out session's socket closes.
 - **Next proposed task:** Finish runtime and two-browser verification for the
-  Phase 5 work, including message requests, before continuing the remaining
-  Phase 5 scope. Delivery/read updates, presence, and typing remain deferred.
+  Phase 5 work, including message requests, alongside the Phase 6 verification
+  listed below before proceeding to Phase 7.
 
 **Phase 5F — Direct message requests: implemented; backend runtime and live browser verification pending.**
 
@@ -390,26 +395,65 @@ change the Phase 4 contact or conversation contracts.
   two allowed actions and reject invalid actions/methods. Backend tests were
   added for pending state, blocked replies, acceptance, recipient replies,
   persisted state, authorization, Origin/CSRF failures, and idempotent block.
-- Actual frontend checks: `npm run lint`, `npx tsc --noEmit`, and
-  `npm run build` passed. The Node proxy suite passed (16 tests); Node printed
-  the existing module-type warning. Backend checks were attempted separately,
-  but `python.exe` at the WindowsApps alias and the backend `.venv` interpreter
-  are inaccessible in this environment. Therefore pytest, Ruff lint/format,
-  pip check, Alembic check, migration application, and backend API/database
-  behavior remain pending; no backend runtime result is claimed. Browser
-  automation was unavailable, so visual comparison and the two-account flow
-  remain awaiting manual verification.
+- A review identified that accepted state alone cannot place the acceptance
+  system event in the message timeline after later messages exist. With the
+  user's approval, migration `0003_message_request_accepted_at` adds nullable
+  `message_request_accepted_at`; accepting a request persists the timestamp,
+  and the API returns it for the frontend's chronological system event. Later
+  messages do not alter this timestamp. Existing already-accepted conversations
+  remain accepted and receive no fabricated historical timestamp.
+- First-message integration preserves saved-contact behavior: a new direct
+  conversation becomes accepted when its recipient already has the sender in
+  Contacts; otherwise the first persisted message marks it pending. Acceptance
+  and block changes broadcast a post-commit `conversation.updated` event with
+  only the conversation ID. A shared chat socket provider persists across
+  `/chats` routes, so sidebar data refreshes even when the receiving user is at
+  the empty workspace. Accepted conversations render the persisted acceptance
+  time once in chronological message history.
+- Additional Phase 5 integration files: new migration
+  `backend/alembic/versions/0003_message_request_accepted_at.py`, changes to
+  `backend/app/features/messages/realtime.py` and
+  `backend/app/features/messages/service.py`,
+  `frontend/src/app/chats/layout.tsx`, `message-realtime-provider.tsx`,
+  `chat-frame.tsx`, `use-message-socket.ts`, `conversation-route.tsx`,
+  `message-list.tsx`, `conversation-types.ts`, and `chats.css`.
+- Focused backend tests were added for saved-contact first sends, persistent
+  acceptance time, acceptance/block WebSocket refresh events, concurrent
+  accept-vs-reply and block-vs-message behavior, direct-only history, and request
+  rollback. They are authored but **not runtime verified** because Python could
+  not launch. Frontend `npm run lint`, `npx tsc --noEmit`, `npm run build`, and
+  all 16 Node proxy tests passed; Node emitted its existing module-type warning.
+  The standalone `ruff.exe check .` and `ruff.exe format --check .` commands now
+  pass for all 54 backend files. Backend pytest, pip check, `alembic check`,
+  migration application, and database inspection remain pending because the
+  Python interpreter cannot launch. Browser/two-account behavior is awaiting user-side
+  verification.
+- Actual frontend checks: `npm run lint`, `npx tsc --noEmit`,
+  `npm run build`, and all 16 Node proxy tests passed; Node printed its existing
+  module-type warning. The first production build exposed a Next.js prerender
+  issue because the shared socket provider called `usePathname()` outside
+  Suspense. The development-fixture exclusion now reads
+  `window.location.pathname` only for the client socket effect, and the final
+  production build passed. The standalone backend `ruff.exe check .` and
+  `ruff.exe format --check .` commands pass for all 54 Python files. Backend
+  pytest, pip check, and `alembic check` could not start because both the
+  WindowsApps `python.exe` alias and backend `.venv` Python launcher are
+  inaccessible. Migration application, schema/database inspection, and backend
+  API behavior remain pending. Two-browser behavior awaits user-side
+  verification.
 - Manual verification: apply `python -m alembic upgrade head` in `backend`,
   start FastAPI and Next.js, then sign in as User A and User B in separate
   browser profiles. Have A create/open a direct conversation and send its first
   message. Confirm B sees the request panel and cannot reply; accept as B,
   confirm the panel disappears and composer becomes available, then send B's
-  reply. Refresh and confirm the accepted state persists. Repeat with a new
-  conversation and choose Block; confirm sends from both sides are rejected,
-  history remains, and the blocked state persists after refresh. Verify Report
-  opens its placeholder without claiming success.
-- **Next proposed task:** Resume the remaining Phase 5 work and verification;
-  do not proceed to Phase 6 until instructed.
+  reply. Refresh and confirm the accepted state and chronological acceptance
+  event persist. Repeat with a new conversation and choose Block; confirm sends
+  from both sides are rejected, history remains, and blocked state persists
+  after refresh. Also test first messages to a recipient who already saved the
+  sender, reconnect after offline/backend restart, and verify Report opens its
+  placeholder without claiming success.
+- **Next proposed task:** Verify Phases 5 and 6 in the user's local runtime
+  before proceeding to Phase 7.
 
 **Phase 2B.3 — OTP verification page: implemented; destination screens pending.**
 
@@ -564,6 +608,253 @@ change the Phase 4 contact or conversation contracts.
   in `docs/PROJECT_CONTEXT.md` and `docs/DECISIONS.md`. No tests were run for
   this documentation-only update; these requirements remain planned.
 
+## Phase 6A–6D — Receipts, typing, presence, unread state
+
+**Status: implemented; backend runtime and two-browser verification pending.**
+No schema change was needed: `message_receipts` already stores delivery/read
+timestamps and `users.last_seen_at` stores the last-seen time.
+
+- **6A — Message receipts:** Added CSRF/Origin-protected
+  `POST /api/v1/conversations/{conversation_id}/receipts`, accepting
+  `{"status":"delivered"|"read","message_ids":[...]}` for up to 100
+  unique message IDs. The service revalidates the authenticated session under
+  `BEGIN IMMEDIATE`, requires active direct membership and the user's own
+  receipt row, rejects sender/outsider/blocked acknowledgments, and rejects
+  recipient read acknowledgments until a message request is accepted. Delivery
+  and read timestamps are server-generated, idempotent and monotonic; read can
+  establish delivery and cannot precede it. Receipt events are broadcast to
+  conversation participants only after commit. Message history derives outgoing
+  Sent/Delivered/Read status from persisted receipt rows; request senders do not
+  see read state before acceptance. Sending/Failed remain client-side optimistic
+  states tied to actual submission outcomes.
+- **6B — Typing:** Added authenticated WebSocket `typing.start` and
+  `typing.stop` events with only a conversation ID; user identity comes from
+  the ticket-authenticated socket, and no draft text or typing rows are stored.
+  Events require accepted direct-conversation membership, are limited to one
+  start per connection per 0.75 seconds, expire after six seconds, refresh
+  active TTLs on client heartbeats, and clear on stop, disconnect, acceptance,
+  or block. Incoming frames are bounded and malformed/unsupported events close
+  with policy codes. Connections with no client heartbeat/event close after
+  45 seconds; the frontend sends the existing ping every 15 seconds.
+- **6C — Presence:** The connection manager treats a user as online while at
+  least one authenticated socket remains active, supporting multiple tabs and
+  sessions. `presence.subscribe` returns a snapshot only for an accepted direct
+  conversation; updates go only to users sharing accepted direct conversations.
+  Final disconnect persists UTC `last_seen_at` and broadcasts offline state.
+  The conversation header displays Online or a relative last-seen label, with
+  unknown timestamps left undisclosed. Presence is process-local and is not
+  retained as online after a backend restart.
+- **6D — Unread and ordering:** Conversation summaries count eligible incoming
+  messages with no read receipt for the current user, excluding blocked
+  conversations and the user's own messages. Pending requests may contribute
+  unread counts; their delivery may be acknowledged, but read is neither
+  recorded nor exposed before acceptance. Summary queries batch message previews
+  and unread counts, and order by latest persisted activity with conversation
+  ID as the deterministic tie-breaker. Existing rows and unread filter now use
+  these real counts/previews and refresh after message, receipt, request, and
+  reconnect events. Read acknowledgments require the selected message to be at
+  least 60% visible in the active message list while the browser document is
+  visible; history fetch/pagination alone does not mark messages read.
+- **Files by checkpoint:** 6A: `backend/app/features/messages/{schemas.py,
+  service.py,router.py}`, `backend/app/features/conversations/service.py`,
+  `backend/tests/test_messages.py`, `frontend/src/app/api/v1/[...path]/route.ts`,
+  `frontend/src/app/chats/{message-realtime-provider.tsx,conversation-route.tsx,
+  message-list.tsx,message-bubble.tsx,conversation-types.ts}`, and
+  `frontend/tests/api-proxy.test.mjs`. 6B: additions to
+  `backend/app/features/messages/realtime.py`, `backend/tests/test_messages.py`,
+  and `frontend/src/app/chats/{use-message-socket.ts,message-composer.tsx,
+  message-realtime-provider.tsx,conversation-route.tsx,message-list.tsx,chats.css}`.
+  6C: `backend/app/features/messages/realtime.py`,
+  `backend/tests/test_messages.py`, and
+  `frontend/src/app/chats/{use-message-socket.ts,conversation-route.tsx}`.
+  6D: `backend/app/features/conversations/service.py`,
+  `backend/tests/test_messages.py`, and
+  `frontend/src/app/chats/{conversation-sidebar.tsx,conversation-row.tsx,
+  chats.css,message-realtime-provider.tsx,conversation-route.tsx}`. These files
+  also contain uncommitted Phase 5 work; this list describes only the Phase 6
+  additions and does not separate or stage their diffs.
+- **Tests authored:** isolated SQLite coverage now exercises delivery/read
+  persistence, chronological timestamps, idempotency and concurrent
+  acknowledgments; no-CSRF/untrusted-origin rejection; sender/outsider/blocked
+  authorization; pending-request delivery privacy; unread count changes;
+  accepted direct-only typing, pending-request typing rejection, rate limiting,
+  TTL expiry, multi-tab online/offline transitions and persisted last-seen.
+  Existing WebSocket, message-request and receipt rollback tests remain in place.
+- **Actual checks:** frontend `npm run lint`, `npx tsc --noEmit`,
+  `npm run build`, and `node --test tests/*.test.mjs` passed; the Node suite
+  passed all 16 tests with its existing module-type warning. Standalone backend
+  `ruff.exe check .` and `ruff.exe format --check .` passed (54 files). Backend
+  `python -m pytest -q`, `python -m pip check`, and `python -m alembic check`
+  were each attempted separately, but neither the WindowsApps Python alias nor
+  `backend/.venv/Scripts/python.exe` could launch. Backend tests, dependency
+  validation, migration comparison, API behavior, and SQLite state are therefore
+  **not runtime verified**. No new migration was created. Browser/two-account
+  tests are pending.
+- **Manual verification:** apply existing migrations with
+  `python -m alembic upgrade head`; start FastAPI and Next.js, then use two
+  independently authenticated browser profiles. Verify B offline while A
+  sends (Sent); reconnect B and confirm Delivered; view the accepted chat and
+  confirm Read survives refresh. Type/stop/send and disconnect to verify the
+  typing indicator clears. Keep two B tabs open, close one and confirm B stays
+  online, then close the last and confirm offline/last-seen. Send three
+  messages while A views another chat; check unread count, preview, latest
+  ordering, unread filter, then view the messages and confirm the count clears.
+  Repeat with a pending request: delivery can update, read remains hidden until
+  acceptance, and blocked conversations reject receipt/typing actions.
+- **Next proposed task:** Complete backend runtime/migration verification and
+  three-account browser acceptance for Phase 7 before starting Phase 8.
+
+## Phase 7 — Real-time group messaging and administration
+
+**Implementation status:** Phase 7A–7E code and focused tests are present.
+Frontend checks and proxy tests passed. Backend runtime, migration application,
+SQLite persistence, and multi-browser behavior remain pending because the
+available Python launchers could not run in this workspace. Do not treat the
+unrun backend checks as verified.
+
+### 7A — Group creation and retrieval APIs
+
+- Added `POST /api/v1/conversations/groups` with a trimmed 1–100 character
+  name, deduplicated registered member IDs, optional allowlisted avatar, a
+  100-active-member limit, and transactional group/member creation. The
+  authenticated creator is the admin; initial participants are members.
+- Existing list/detail APIs now include groups, creator ID, current role,
+  active member count, group avatar, participants, preview, unread count, and
+  activity time. Added authenticated `GET /api/v1/conversations/{id}/members`.
+  Non-members receive 404 for group data.
+- User-approved additive migration `0004_group_avatar` adds nullable
+  `conversations.avatar_url`; it was not applied to the development database.
+
+### 7B — Membership and administrator rules
+
+- Added `POST /{id}/members`, `DELETE /{id}/members/{user_id}`,
+  `POST /{id}/leave`, and `PATCH /{id}` under `/api/v1/conversations`.
+  Adds/removals and info edits require admin; member leave is available to any
+  active member. Only saved contacts may be added. Duplicate active membership
+  is rejected; rejoining resets `joined_at` and role to member.
+- Sole-admin removal/departure is rejected while other members remain. Groups
+  may become empty while preserving conversation and membership history.
+  Operations use the existing `BEGIN IMMEDIATE` session revalidation pattern.
+- New/re-added members can view messages created at/after their current
+  membership `joined_at`. No older receipts or unread records are created.
+  Group additions do not create contacts or alter direct message requests.
+
+### 7C — Group messaging and real-time events
+
+- Existing message persistence, idempotency, pagination, receipt, preview,
+  unread, and WebSocket infrastructure now accept active group membership.
+  Send creates receipt rows for active recipients other than the sender;
+  aggregate status stays Sent until every recipient in that message's original
+  receipt snapshot has delivered/read. Offline recipients remain unacknowledged.
+- History, latest preview, and unread summaries filter by the current
+  membership's join time. Message events are broadcast after commit to members
+  who are still active and eligible for that message; reconnect uses the same
+  REST history synchronization.
+- Group typing uses existing authenticated `typing.start`/`typing.stop`
+  events and TTL handling. Membership updates/leave clear typing and broadcast
+  `conversation.updated` to affected clients; removed members cannot fetch,
+  send, acknowledge receipts, or continue typing.
+
+### 7D — Group creation UI
+
+- Enabled New group in the existing New message panel. It selects actual saved
+  contacts, supports multi-selection and chip removal, shows a group-name and
+  existing-avatar step, submits through the CSRF-protected same-origin proxy,
+  prevents duplicate submission, and navigates to the persisted group.
+- Added only the exact proxy allowlist paths/methods for group creation,
+  member listing/add/remove, leave, and info update. Existing proxy destination,
+  header forwarding, and path validation remain in place.
+
+### 7E — Group information and management UI
+
+- Group header shows the stored avatar/name and active member count. The
+  information panel lists active members, role labels, and admin/member
+  controls. Admins can search saved contacts to add, remove after confirmation,
+  and edit name/avatar; any active member can leave after confirmation.
+- Existing message bubbles/composer handle group sender identity, typing,
+  pagination, receipts, and independent scroll. Leaving/removal updates the
+  sidebar and exits a removed user's active group when its access refresh
+  returns 404. A local default group icon is used only when no avatar is set.
+
+### Phase 7 files
+
+- Backend: `backend/app/features/conversations/{models.py,schemas.py,service.py,router.py}`;
+  `backend/app/features/messages/{service.py,router.py,realtime.py}`;
+  `backend/alembic/versions/0004_group_avatar.py`;
+  `backend/tests/{test_conversations.py,test_messages.py}`.
+- Frontend: `frontend/src/app/api/v1/[...path]/route.ts`;
+  `frontend/src/app/chats/{conversation-sidebar.tsx,conversation-route.tsx,conversation-types.ts,conversation-dialogs.tsx,conversation-header.tsx,chats.css}`;
+  `frontend/public/avatars/group-default.svg`;
+  `frontend/tests/api-proxy.test.mjs`.
+- Documentation: `docs/PROJECT_CONTEXT.md`, `docs/DECISIONS.md`, and this file.
+  Several application/test files also contain pre-existing uncommitted Phase 5
+  and Phase 6 work; no Git staging or history operations were performed.
+
+### Verification actually run
+
+- Backend standalone Ruff executable: `ruff check .` passed; `ruff format --check .`
+  passed with 55 files formatted.
+- Backend `python -m pytest -q`, `python -m pip check`, and
+  `python -m alembic check` were attempted individually but could not start:
+  the WindowsApps Python alias and `backend/.venv/Scripts/python.exe` report
+  “The file cannot be accessed by the system.” Backend tests, dependency check,
+  Alembic comparison, migration application, and persisted DB state are pending.
+- Frontend `npm run lint`, `npx tsc --noEmit`, and `npm run build` passed.
+  `node --test tests/*.test.mjs` passed all 17 proxy tests; Node emitted its
+  existing module-type warning.
+- No backend browser session or three-account/multi-browser acceptance was
+  possible in this environment. Do not claim live group API, WebSocket, database,
+  receipt, or membership behavior verified until the user runs it.
+
+### Manual acceptance still required
+
+After running `python -m alembic upgrade head` and starting FastAPI and Next.js,
+use three independent browser sessions for users A, B, and C. Create a group
+with A as admin; verify B/C see it immediately and after refresh; exchange
+messages and typing; check receipt snapshots, unread counts and previews; add C
+after sending a prior message and confirm C cannot retrieve it; remove C and
+confirm C cannot fetch, send, acknowledge, or type; edit the group name/avatar;
+have B leave; confirm A cannot leave while the sole admin and other members
+remain, then remove others and confirm an empty retained group is inaccessible
+to former members. Repeat key direct-chat, request, block, receipt, presence,
+unread, and reconnect scenarios to check regressions.
+
+## Backend stabilization and migration recovery (Post-Phase 7)
+
+**Status: backend automated tests (106 passed) and Alembic migrations verified; manual multi-browser verification awaiting user execution.**
+
+### Fixes applied
+
+1. **SQLite migration compatibility and partial-migration recovery:**
+   - Updated `backend/alembic/versions/0002_message_request_state.py` to inspect `conversations` columns and foreign keys and run idempotent `op.batch_alter_table("conversations", recreate="always")` on SQLite, supporting both clean `0001_core_schema` databases and partially migrated databases (`message_request_status` and `message_requester_id` present without `fk_conversations_message_requester_id_users`), plus updated `downgrade()` for SQLite batch compatibility.
+   - Updated `backend/alembic/env.py` to disable `PRAGMA foreign_keys` outside any SQLite transaction via `isolation_level="AUTOCOMMIT"` during migration runs, restore `PRAGMA foreign_keys = ON` in `finally:`, run `PRAGMA foreign_key_check` after successful migrations, and support `sqlalchemy.url` / `config.attributes["connection"]` overrides for isolated migration tests.
+   - Added `backend/tests/test_migrations.py` covering base-to-head, clean `0001`-to-head, populated `0001`-to-head backfill/preservation, partial-`0002` recovery, downgrade/re-upgrade, `alembic check`, `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, and FK enforcement on normal engine connections.
+2. **Conversation and message rollback safety (`MissingGreenlet` / unawaited `Connection.cursor` / `no-store` headers):**
+   - Updated `backend/app/features/conversations/service.py` (`_begin_write`, `create_or_get_direct_conversation`, `create_group_conversation`) and `backend/app/features/messages/service.py` (`_begin_write`, `submit_message`) to capture scalar IDs (`user_id`, `session_id`) before `commit()`/`rollback()`, avoiding expired ORM attribute access after `await session.rollback()`.
+   - Updated `backend/app/main.py` (`_is_no_store_path` and `add_otp_cache_control`) so unexpected unhandled exceptions on any no-store API path also return JSON `500` with `Cache-Control: no-store`.
+3. **Message preview and unread test alignment:**
+   - Updated `backend/tests/test_messages.py` (`test_message_persistence_idempotency_receipts_and_preview`) to verify activity ordering `[other_id, conversation_id]`, `unread_count == 0` for the sender (`PHONE_A`), and `unread_count == 1` with `latest_message == "Hello there!"` for the recipient (`PHONE_B`).
+4. **WebSocket and `TestClient` shutdown lifecycle:**
+   - Updated `backend/app/features/messages/realtime.py` (`ActiveConnection.bind_current_loop`, `threading.RLock`, cross-loop `_send` / `_close_websocket` dispatch, `CancelledError` propagation and cleanup in `_expire_typing`, `anyio.move_on_after` timeout/shielding in `serve_authenticated_connection`, and loop-scoped `ConnectionManager.shutdown()`), `backend/app/features/auth/websocket_tickets.py` (`threading.Lock`), `backend/app/main.py` (`lifespan` calling `await connection_manager.shutdown()`), and `backend/tests/test_messages.py` (`with TestClient(...) as client_b:` in `test_receipt_updates_broadcast_only_after_persistence`).
+5. **Alembic `path_separator` configuration:**
+   - Added `path_separator = os` under `[alembic]` in `backend/alembic.ini` after the user-verified pytest run to address the Alembic deprecation warning.
+
+### Verification results
+
+- **User-verified backend runtime results:**
+  - `python -m alembic upgrade head` on development DB: passed; current revision `0004_group_avatar (head)`.
+  - `python -m alembic check`: `No new upgrade operations detected.`
+  - Full backend pytest suite: **106 passed, 0 failed** in `13.40s` (including all 21 tests in `backend/tests/test_messages.py`, all 5 tests in `backend/tests/test_conversations.py`, and all 5 migration regression tests in `backend/tests/test_migrations.py`).
+  - Only warnings reported in that pytest run were 16 identical Alembic `path_separator` deprecation warnings (addressed afterward in `backend/alembic.ini`; re-running pytest to confirm 0 warnings is optional/pending).
+- **Agent-verified static checks (prior to `alembic.ini` update):**
+  - `ruff.exe check .`: passed.
+  - `ruff.exe format --check .`: 56 Python files formatted.
+- **Pending / awaiting verification:**
+  - `python -m pip check` (not reported in latest run; pending).
+  - Manual live browser and multi-account acceptance testing for Phases 4–7 (awaiting user verification).
+  - Uncommitted Phase 5, Phase 6, Phase 7, and stabilization changes remain unstaged in the working tree; no Git staging/commits performed.
+- **Next proposed phase:** Phase 8 — UI completion, `/settings`, and mandatory Coming Soon placeholders (after any desired manual browser verification).
+
 ## Roadmap
 
 1. Phase 0 — Project/database foundation
@@ -576,10 +867,10 @@ change the Phase 4 contact or conversation contracts.
 8. Phase 2C — Combined phone login/registration, OTP, session restoration,
    and profile setup using the approved routes
 9. Phase 3 — Signal Desktop-inspired responsive chat and settings layout
-10. Phase 4 — Contacts and conversations (implementation present; runtime and browser verification pending)
-11. Phase 5 — Direct messaging and WebSockets (including Phase 5F message requests; backend runtime and browser verification pending)
-12. Phase 6 — Indicators, presence, and typing (deferred until Phase 5 verification and remaining scope are complete)
-13. Phase 7 — Group messaging
+10. Phase 4 — Contacts and conversations (backend tests passing; browser verification pending)
+11. Phase 5 — Direct messaging and WebSockets (including Phase 5F message requests; backend tests passing; browser verification pending)
+12. Phase 6 — Receipts, typing, presence, and unread state (backend tests passing; browser verification pending)
+13. Phase 7 — Group messaging (backend tests and Alembic migration `0004_group_avatar` verified; multi-browser verification pending)
 14. Phase 8 — UI completion, settings, and mandatory Coming Soon placeholders
     for voice/video calls, stories, and linked devices; disclose simulated or
     placeholder end-to-end encryption.

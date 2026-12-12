@@ -101,6 +101,15 @@ The initial Alembic revision is `0001_core_schema`. Models are registered by
 | `messages` | Persistent conversation messages. |
 | `message_receipts` | Per-user delivery/read receipt timestamps. |
 
+Group messaging reuses `conversations.type='group'`, group name/avatar, creator,
+`conversation_members.role/joined_at/left_at`, `messages`, and per-recipient
+`message_receipts`. Migration `0004_group_avatar` adds nullable
+`conversations.avatar_url`; apply migrations with `python -m alembic upgrade
+head` before running the updated application. Newly added or re-added members
+can access group messages created at or after their current `joined_at`; older
+history and unread state are not backfilled. Groups are limited to 100 active
+members. Only saved contacts can be selected or added by an administrator.
+
 ## Local commands
 
 From Windows CMD:

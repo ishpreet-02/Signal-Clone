@@ -16,7 +16,7 @@ claims of implemented functionality.
 | Same-origin Next.js Route Handler REST proxy | Implemented | Simplifies cookie handling; adds proxy layer. |
 | Session-bound HMAC CSRF + exact Origin | Origin check partly implemented | Cookie flows need CSRF; exact Origin is intentionally strict. |
 | REST writes for durable operations | Implemented | Clear request/response semantics for persisted actions. |
-| Native WebSocket real-time events | Implemented for direct messaging | Direct event delivery without polling. |
+| Native WebSocket real-time events | Implemented for direct and group messaging | Direct event delivery without polling; group events require active membership. |
 | Short-lived single-use WebSocket tickets | Implemented | Avoids sending a primary cookie/token over WebSocket auth. |
 | Single backend worker/instance initially | Future deployment constraint | Fits SQLite; limits horizontal scale. |
 | No Redis or microservices initially | Approved | Keeps take-home scope manageable. |
@@ -40,6 +40,22 @@ that the corresponding screens are complete.
 - The messaging UI follows Signal Desktop, with desktop and mobile browser
   layouts. Approved routes are `/`, `/login`, `/verify`, `/setup-profile`,
   `/chats`, `/chats/[id]`, and `/settings`.
+
+## Group membership and history policy
+
+- Group conversations use the existing conversation/member/message/receipt
+  tables. User-approved migration `0004_group_avatar` adds only nullable
+  `conversations.avatar_url` for supported group avatars.
+- Group creators are admins; initial and newly added members receive the member
+  role. Admins can edit group info and add/remove saved contacts. Members can
+  leave. A sole admin cannot leave or be removed while other active members
+  remain because administrator transfer is not implemented.
+- A new or re-added member sees only messages created at or after that active
+  membership's `joined_at`. Receipts and unread state are not backfilled for
+  earlier messages. Empty groups retain their history and membership records.
+- Group creation/addition is limited to the acting user's saved contacts and
+  groups have a maximum of 100 active members. Adding a group member does not
+  create or accept any direct conversation/contact relationship.
 
 ## Deployment
 
