@@ -75,7 +75,7 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 1D.3 — Logout and session revocation: implemented and automated tests passed.**
+**Phase 2A — Same-origin REST proxy: implemented; live integration pending.**
 
 - Implemented session-bound HMAC CSRF tokens, `GET /api/v1/auth/csrf`, a CSRF
   token in successful OTP verification responses, and a reusable authenticated
@@ -108,6 +108,19 @@ Phase 1B results observed in this environment:
   automated checks pass, while manual end-to-end verification remains pending.
   Next proposed phase: Phase 2A — Next.js same-origin REST proxy, when directed
   by the user.
+- Phase 2A adds the Next.js catch-all API route with a six-endpoint allowlist,
+  explicit request headers, separate `Set-Cookie` forwarding, no-store responses,
+  timeout handling, and production HTTPS enforcement for the upstream URL.
+  Files: `frontend/src/app/api/v1/[...path]/route.ts`,
+  `frontend/tests/api-proxy.test.mjs`, `frontend/.env.example`,
+  `frontend/.gitignore`, and this progress record. Local backend configuration
+  was added to the ignored `frontend/.env.local`.
+- Actual checks: 12 Node proxy tests passed; frontend ESLint, TypeScript
+  (`npx tsc --noEmit`), and the Next.js production build passed. Node emitted a
+  module-type warning while running the tests. Live frontend-to-FastAPI browser
+  integration remains pending; production deployment requires an HTTPS upstream.
+- Next proposed phase: website registration and OTP interface, after the user
+  approves the UI references and directs the next phase.
 
 ## Roadmap
 
