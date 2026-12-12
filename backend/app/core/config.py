@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     otp_resend_cooldown_seconds: int = Field(default=30, gt=0)
     otp_max_requests_per_hour: int = Field(default=10, gt=0)
     trusted_origins: list[str] = ["http://localhost:3000"]
+    jwt_secret_key: str = Field(default="", repr=False)
+    jwt_algorithm: Literal["HS256"] = "HS256"
+    jwt_expire_minutes: int = Field(default=10080, gt=0)
+    auth_cookie_name: str = Field(default="signal_session", min_length=1)
+    auth_cookie_secure: bool = False
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

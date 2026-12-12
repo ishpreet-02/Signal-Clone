@@ -19,6 +19,7 @@
 
 ### Phase 1B — Internal OTP verification and user registration
 
+- Status: implemented and verified; the user confirmed all 37 backend tests pass.
 - Added a future-endpoint input schema and a reusable async verification service.
 - The service returns typed outcomes for unknown, expired, consumed, exhausted,
   and incorrect challenges; it uses constant-time OTP comparison.
@@ -30,8 +31,6 @@
 - Focused temporary SQLite tests cover persistence, single-use behavior, attempt
   accounting, concurrent verification, duplicate-user prevention, rollback, and
   no-session behavior.
-- **Awaiting user-side pytest verification:** this environment could not start
-  `backend/.venv/Scripts/python.exe` to execute the new tests.
 - Corrected two Phase 1B expired/consumed test assertions to inspect typed
   result failures and verify they return no user or account creation.
 
@@ -40,7 +39,8 @@
 The following results were supplied by the user and were not executed during
 this documentation task:
 
-- Pytest: 23 passed.
+- Pytest: 37 passed after the Phase 1B assertion correction, as confirmed by
+  the user.
 - Ruff lint: passed.
 - Ruff formatting: 30 files formatted.
 - Alembic: no new upgrade operations detected.
@@ -56,26 +56,47 @@ Phase 1B results observed in this environment:
 
 - `ruff check .`: passed.
 - `ruff format --check .`: 31 files already formatted.
-- `python -m pytest -v tests/test_otp_verification.py`: pending; the virtual
-  environment interpreter was inaccessible.
-- Full test suite and `alembic check`: pending user-side verification.
-- User reported the pre-correction run as 36 passed and 1 failed; rerun is
-  required to confirm the expected 37 passing tests.
+- This environment could not run pytest because the virtual environment
+  interpreter was inaccessible. The user subsequently confirmed that the full
+  backend suite passed (37 tests).
+- The user reported that the preceding Alembic check detected no new upgrade
+  operations; it was not rerun during this documentation update.
 
 ## Current next task
 
-**Phase 1C — JWT, cookies, and sessions.**
+**Phase 1C — implemented; runtime verification pending.**
 
-Do not begin until Phase 1B's full test suite is user-verified. The public OTP
-verification endpoint, JWT issuance, session creation, and cookies belong to
-Phase 1C.
+- Added the public OTP verification endpoint, HS256 JWT creation and validation,
+  HttpOnly cookies, persistent session creation, and a reusable authentication
+  dependency. Successful verification and session creation share one SQLite
+  transaction; replacement of an existing valid browser session revokes it in
+  that transaction.
+- Files: `backend/app/core/config.py`, `backend/app/core/security.py`,
+  `backend/app/features/auth/dependencies.py`, `router.py`, `schemas.py`,
+  `backend/app/main.py`, `backend/.env.example`, and
+  `backend/tests/test_authentication.py`. A local signing secret was generated
+  in the ignored `backend/.env` file.
+- Native Ruff lint passed and formatting reported 34 files formatted. Pytest and
+  Alembic check could not start because this environment cannot access the
+  existing virtual environment's Python interpreter. Full runtime verification
+  remains required on the user's machine; no Phase 1C test pass is claimed.
+- The user reported 44 tests passed and one cookie-conflict test failed; Ruff,
+  pip check, and Alembic check passed locally. The authentication test now clears
+  cookies between credential scenarios and verifies a valid credential before
+  the separate revocation and expiry checks. This correction changes
+  `backend/tests/test_authentication.py` and this progress record.
+- After the correction, native Ruff lint and format checks passed (34 files).
+  Pytest could not start here because the virtual environment interpreter is
+  inaccessible. User-side verification of the expected 45 passing tests remains
+  pending.
+- Next proposed phase: Phase 1D, after Phase 1C verification and user direction.
 
 ## Roadmap
 
 1. Phase 0 — Project/database foundation
 2. Phase 1A — OTP request API
 3. Phase 1B — Internal OTP verification service
-4. Phase 1C — JWT, cookies, and sessions
+4. Phase 1C — JWT, HttpOnly cookies, persistent sessions, and public OTP verification
 5. Phase 1D — CSRF, profile, and logout
 6. Phase 2 — Frontend authentication and REST proxy
 7. Phase 3 — Signal Desktop layout

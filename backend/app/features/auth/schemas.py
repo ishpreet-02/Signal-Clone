@@ -37,3 +37,17 @@ class OTPVerificationRequest(BaseModel):
         if not re.fullmatch(r"[0-9]{6}", value, re.ASCII):
             raise ValueError("OTP must contain exactly six digits.")
         return value
+
+
+class AuthenticatedUserResponse(BaseModel):
+    id: int
+    phone_number: str
+    display_name: str | None
+    avatar_url: str | None
+
+
+class OTPVerificationResponse(BaseModel):
+    is_new_user: bool
+    profile_complete: bool
+    expires_in: int
+    user: AuthenticatedUserResponse
