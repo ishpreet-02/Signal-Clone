@@ -33,6 +33,7 @@ class Conversation(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     type: Mapped[str] = mapped_column(String(10), nullable=False)
     name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     direct_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     message_request_status: Mapped[str | None] = mapped_column(
         String(10), nullable=True
@@ -42,6 +43,9 @@ class Conversation(Base):
     )
     message_request_blocked_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"), nullable=True
+    )
+    message_request_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
     )
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),

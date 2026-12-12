@@ -1,17 +1,19 @@
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import utc_now
 from app.features.auth.dependencies import AuthenticationContext
 from app.features.auth.models import Session
+from app.features.contacts.models import Contact
 from app.features.conversations.models import Conversation, ConversationMember
 from app.features.conversations.schemas import (
     ConversationParticipantResponse,
     ConversationResponse,
+    GroupConversationCreate,
 )
 from app.features.messages.models import Message, MessageReceipt
 from app.features.users.models import User
@@ -25,18 +27,20 @@ class ConversationOperationError(Exception):
 
 
 async def _begin_write(session: AsyncSession, auth: AuthenticationContext) -> None:
+    session_id = auth.session.id
+    user_id = auth.user.id
     # Authentication reads begin a transaction; end it before taking SQLite's
     # write lock, then revalidate the session under that lock.
     await session.commit()
     await session.execute(text("BEGIN IMMEDIATE"))
     current = await session.scalar(
         select(Session)
-        .where(Session.id == auth.session.id)
+        .where(Session.id == session_id)
         .execution_options(populate_existing=True)
     )
     if (
         current is None
-        or current.user_id != auth.user.id
+        or current.user_id != user_id
         or current.revoked_at is not None
         or current.expires_at <= utc_now()
     ):
@@ -52,7 +56,8 @@ def _direct_key(user_id: int, participant_id: int) -> str:
 async def create_or_get_direct_conversation(
     session: AsyncSession, auth: AuthenticationContext, participant_id: int
 ) -> ConversationResponse:
-    if participant_id == auth.user.id:
+    user_id = auth.user.id
+    if participant_id == user_id:
         raise ConversationOperationError(
             409, "You cannot start a conversation with yourself."
         )
@@ -63,20 +68,20 @@ async def create_or_get_direct_conversation(
         if participant is None:
             raise ConversationOperationError(404, "Registered user not found.")
 
-        key = _direct_key(auth.user.id, participant_id)
+        key = _direct_key(user_id, participant_id)
         conversation = await session.scalar(
             select(Conversation).where(Conversation.direct_key == key)
         )
         if conversation is None:
             conversation = Conversation(
-                type="direct", direct_key=key, created_by_id=auth.user.id
+                type="direct", direct_key=key, created_by_id=user_id
             )
             session.add(conversation)
             await session.flush()
             session.add_all(
                 [
                     ConversationMember(
-                        conversation_id=conversation.id, user_id=auth.user.id
+                        conversation_id=conversation.id, user_id=user_id
                     ),
                     ConversationMember(
                         conversation_id=conversation.id, user_id=participant_id
@@ -89,17 +94,17 @@ async def create_or_get_direct_conversation(
                 await session.scalars(
                     select(ConversationMember).where(
                         ConversationMember.conversation_id == conversation.id,
-                        ConversationMember.user_id.in_((auth.user.id, participant_id)),
+                        ConversationMember.user_id.in_((user_id, participant_id)),
                     )
                 )
             ).all()
             members_by_id = {member.user_id: member for member in members}
-            for user_id in (auth.user.id, participant_id):
-                member = members_by_id.get(user_id)
+            for member_user_id in (user_id, participant_id):
+                member = members_by_id.get(member_user_id)
                 if member is None:
                     session.add(
                         ConversationMember(
-                            conversation_id=conversation.id, user_id=user_id
+                            conversation_id=conversation.id, user_id=member_user_id
                         )
                     )
                 elif member.left_at is not None:
@@ -107,7 +112,7 @@ async def create_or_get_direct_conversation(
             await session.flush()
 
         await session.commit()
-        result = await get_conversation(session, auth.user.id, conversation.id)
+        result = await get_conversation(session, user_id, conversation.id)
         if result is None:
             raise RuntimeError("Created conversation is not accessible to its creator.")
         return result
@@ -117,16 +122,318 @@ async def create_or_get_direct_conversation(
         # race despite SQLite's write lock.
         existing = await session.scalar(
             select(Conversation).where(
-                Conversation.direct_key == _direct_key(auth.user.id, participant_id)
+                Conversation.direct_key == _direct_key(user_id, participant_id)
             )
         )
         if existing is not None:
-            result = await get_conversation(session, auth.user.id, existing.id)
+            result = await get_conversation(session, user_id, existing.id)
             if result is not None:
                 return result
         raise ConversationOperationError(
             409, "Unable to create the conversation."
         ) from exc
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def create_group_conversation(
+    session: AsyncSession, auth: AuthenticationContext, payload: GroupConversationCreate
+) -> ConversationResponse:
+    if auth.user.id in payload.member_ids:
+        raise ConversationOperationError(422, "You are already included in the group.")
+    await _begin_write(session, auth)
+    try:
+        users = set(
+            await session.scalars(
+                select(User.id).where(User.id.in_(payload.member_ids))
+            )
+        )
+        if users != set(payload.member_ids):
+            raise ConversationOperationError(404, "Registered user not found.")
+        contacts = set(
+            await session.scalars(
+                select(Contact.contact_id).where(
+                    Contact.owner_id == auth.user.id,
+                    Contact.contact_id.in_(payload.member_ids),
+                )
+            )
+        )
+        if contacts != set(payload.member_ids):
+            raise ConversationOperationError(
+                409, "Groups can include only your saved contacts."
+            )
+        now = utc_now()
+        conversation = Conversation(
+            type="group",
+            name=payload.name,
+            avatar_url=payload.avatar_url,
+            created_by_id=auth.user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(conversation)
+        await session.flush()
+        session.add_all(
+            [
+                ConversationMember(
+                    conversation_id=conversation.id,
+                    user_id=auth.user.id,
+                    role="admin",
+                    joined_at=now,
+                ),
+                *[
+                    ConversationMember(
+                        conversation_id=conversation.id,
+                        user_id=user_id,
+                        role="member",
+                        joined_at=now,
+                    )
+                    for user_id in payload.member_ids
+                ],
+            ]
+        )
+        await session.commit()
+        result = await get_conversation(session, auth.user.id, conversation.id)
+        if result is None:
+            raise RuntimeError("Created group is not accessible to its creator.")
+        return result
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def _active_group_and_actor(
+    session: AsyncSession, auth: AuthenticationContext, conversation_id: int
+) -> tuple[Conversation, ConversationMember]:
+    row = await session.execute(
+        select(Conversation, ConversationMember)
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Conversation.id,
+        )
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.type == "group",
+            ConversationMember.user_id == auth.user.id,
+            ConversationMember.left_at.is_(None),
+        )
+    )
+    result = row.one_or_none()
+    if result is None:
+        raise ConversationOperationError(404, "Group not found.")
+    return result
+
+
+async def add_group_members(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    member_ids: list[int],
+) -> ConversationResponse:
+    await _begin_write(session, auth)
+    try:
+        conversation, actor = await _active_group_and_actor(
+            session, auth, conversation_id
+        )
+        if actor.role != "admin":
+            raise ConversationOperationError(403, "Only group admins can add members.")
+        if auth.user.id in member_ids:
+            raise ConversationOperationError(409, "You are already in this group.")
+        users = set(
+            await session.scalars(select(User.id).where(User.id.in_(member_ids)))
+        )
+        if users != set(member_ids):
+            raise ConversationOperationError(404, "Registered user not found.")
+        contacts = set(
+            await session.scalars(
+                select(Contact.contact_id).where(
+                    Contact.owner_id == auth.user.id,
+                    Contact.contact_id.in_(member_ids),
+                )
+            )
+        )
+        if contacts != set(member_ids):
+            raise ConversationOperationError(
+                409, "Groups can include only your saved contacts."
+            )
+        existing = (
+            await session.scalars(
+                select(ConversationMember).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.user_id.in_(member_ids),
+                )
+            )
+        ).all()
+        rows = {member.user_id: member for member in existing}
+        active_ids = set(
+            await session.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+        )
+        if len(active_ids | set(member_ids)) > 100:
+            raise ConversationOperationError(409, "Groups can have up to 100 members.")
+        now = utc_now()
+        for user_id in member_ids:
+            member = rows.get(user_id)
+            if member is not None and member.left_at is None:
+                raise ConversationOperationError(
+                    409, "A selected user is already a member."
+                )
+            if member is None:
+                session.add(
+                    ConversationMember(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        role="member",
+                        joined_at=now,
+                    )
+                )
+            else:
+                member.role = "member"
+                member.joined_at = now
+                member.left_at = None
+        conversation.updated_at = now
+        await session.commit()
+        result = await get_conversation(session, auth.user.id, conversation_id)
+        if result is None:
+            raise ConversationOperationError(404, "Group not found.")
+        return result
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def _remove_group_member(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    member_id: int,
+    *,
+    leaving: bool,
+) -> tuple[ConversationResponse | None, tuple[int, ...]]:
+    await _begin_write(session, auth)
+    try:
+        conversation, actor = await _active_group_and_actor(
+            session, auth, conversation_id
+        )
+        if leaving:
+            member_id = auth.user.id
+        elif actor.role != "admin":
+            raise ConversationOperationError(
+                403, "Only group admins can remove members."
+            )
+        target = await session.scalar(
+            select(ConversationMember).where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id == member_id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        if target is None:
+            raise ConversationOperationError(404, "Group member not found.")
+        active_ids = tuple(
+            await session.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+        )
+        other_ids = tuple(user_id for user_id in active_ids if user_id != member_id)
+        active_admins = await session.scalar(
+            select(func.count(ConversationMember.id)).where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.left_at.is_(None),
+                ConversationMember.role == "admin",
+                ConversationMember.user_id != member_id,
+            )
+        )
+        if target.role == "admin" and not active_admins and other_ids:
+            raise ConversationOperationError(
+                409, "Promote another admin before removing or leaving."
+            )
+        target.left_at = utc_now()
+        conversation.updated_at = target.left_at
+        await session.commit()
+        result = (
+            None
+            if leaving
+            else await get_conversation(session, auth.user.id, conversation_id)
+        )
+        return result, tuple(set(active_ids) | set(other_ids))
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def remove_group_member(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    member_id: int,
+) -> tuple[ConversationResponse, tuple[int, ...]]:
+    result, participant_ids = await _remove_group_member(
+        session, auth, conversation_id, member_id, leaving=False
+    )
+    if result is None:
+        raise RuntimeError("Removed-member update did not return the group.")
+    return result, participant_ids
+
+
+async def leave_group(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+) -> tuple[int, ...]:
+    _, participant_ids = await _remove_group_member(
+        session, auth, conversation_id, auth.user.id, leaving=True
+    )
+    return participant_ids
+
+
+async def update_group_name(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    name: str | None,
+    avatar_url: str | None,
+    update_avatar: bool,
+) -> ConversationResponse:
+    await _begin_write(session, auth)
+    try:
+        conversation, actor = await _active_group_and_actor(
+            session, auth, conversation_id
+        )
+        if actor.role != "admin":
+            raise ConversationOperationError(
+                403, "Only group admins can edit group info."
+            )
+        if name is not None:
+            conversation.name = name
+        if update_avatar:
+            conversation.avatar_url = avatar_url
+        conversation.updated_at = utc_now()
+        await session.commit()
+        result = await get_conversation(session, auth.user.id, conversation_id)
+        if result is None:
+            raise ConversationOperationError(404, "Group not found.")
+        return result
+    except ConversationOperationError:
+        await session.rollback()
+        raise
     except Exception:
         await session.rollback()
         raise
@@ -141,7 +448,7 @@ async def _load_conversation_responses(
 
     member_rows = (
         await session.execute(
-            select(ConversationMember.conversation_id, User)
+            select(ConversationMember.conversation_id, ConversationMember, User)
             .join(User, User.id == ConversationMember.user_id)
             .where(
                 ConversationMember.conversation_id.in_(ids),
@@ -151,8 +458,10 @@ async def _load_conversation_responses(
         )
     ).all()
     participants: dict[int, list[User]] = defaultdict(list)
-    for conversation_id, user in member_rows:
+    roles: dict[int, dict[int, str]] = defaultdict(dict)
+    for conversation_id, member, user in member_rows:
         participants[conversation_id].append(user)
+        roles[conversation_id][user.id] = member.role
 
     ranked_messages = (
         select(
@@ -168,7 +477,20 @@ async def _load_conversation_responses(
             )
             .label("message_rank"),
         )
-        .where(Message.conversation_id.in_(ids))
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Message.conversation_id,
+        )
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            Message.conversation_id.in_(ids),
+            ConversationMember.user_id == current_user_id,
+            ConversationMember.left_at.is_(None),
+            or_(
+                Conversation.type == "direct",
+                Message.created_at >= ConversationMember.joined_at,
+            ),
+        )
         .subquery()
     )
     latest_rows = (
@@ -195,9 +517,24 @@ async def _load_conversation_responses(
     unread_rows = (
         await session.execute(
             select(Message.conversation_id, func.count(Message.id))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Message.conversation_id,
+            )
             .where(
                 Message.conversation_id.in_(ids),
+                ConversationMember.user_id == current_user_id,
+                ConversationMember.left_at.is_(None),
+                or_(
+                    Conversation.message_request_status.is_(None),
+                    Conversation.message_request_status != "blocked",
+                ),
                 Message.sender_id != current_user_id,
+                or_(
+                    Conversation.type == "direct",
+                    Message.created_at >= ConversationMember.joined_at,
+                ),
                 ~read_receipt_exists,
             )
             .group_by(Message.conversation_id)
@@ -234,14 +571,18 @@ async def _load_conversation_responses(
             ConversationResponse(
                 id=conversation.id,
                 type=conversation.type,
+                current_user_role=roles[conversation.id][current_user_id],
+                created_by_id=conversation.created_by_id,
+                member_count=len(members),
                 display_name=display_name,
-                avatar_url=other.avatar_url if other else None,
+                avatar_url=(other.avatar_url if other else conversation.avatar_url),
                 participants=[
                     ConversationParticipantResponse(
                         id=user.id,
                         display_name=user.display_name,
                         phone_number=user.phone_number,
                         avatar_url=user.avatar_url,
+                        role=roles[conversation.id][user.id],
                     )
                     for user in members
                 ],
@@ -263,6 +604,7 @@ async def _load_conversation_responses(
                 message_request_blocked_by_me=(
                     conversation.message_request_blocked_by_id == current_user_id
                 ),
+                message_request_accepted_at=conversation.message_request_accepted_at,
                 created_at=conversation.created_at,
                 updated_at=conversation.updated_at,
             )
@@ -335,6 +677,7 @@ async def update_message_request(
         if conversation is None:
             raise ConversationOperationError(404, "Conversation not found.")
 
+        now = utc_now()
         if action == "accept":
             if (
                 conversation.message_request_status != "pending"
@@ -344,6 +687,7 @@ async def update_message_request(
                     409, "There is no incoming message request to accept."
                 )
             conversation.message_request_status = "accepted"
+            conversation.message_request_accepted_at = now
         elif action == "block":
             if conversation.message_request_status == "blocked":
                 if conversation.message_request_blocked_by_id == auth.user.id:
@@ -371,7 +715,7 @@ async def update_message_request(
         else:
             raise ConversationOperationError(404, "Request action not found.")
 
-        conversation.updated_at = utc_now()
+        conversation.updated_at = now
         await session.commit()
         result = await get_conversation(session, auth.user.id, conversation_id)
         if result is None:

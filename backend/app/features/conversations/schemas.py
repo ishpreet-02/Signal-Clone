@@ -1,11 +1,96 @@
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+
+from app.features.users.schemas import AVATAR_PATHS
 
 
 class DirectConversationCreate(BaseModel):
     participant_user_id: int
+
+
+class GroupConversationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+    member_ids: list[int] = Field(min_length=1, max_length=99)
+    avatar_url: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Group name cannot be empty.")
+        return value
+
+    @field_validator("member_ids")
+    @classmethod
+    def unique_members(cls, value: list[int]) -> list[int]:
+        if any(member_id <= 0 for member_id in value):
+            raise ValueError("Group members must be positive user IDs.")
+        return list(dict.fromkeys(value))
+
+    @field_validator("avatar_url")
+    @classmethod
+    def valid_avatar(cls, value: str | None) -> str | None:
+        if value is not None and value not in AVATAR_PATHS:
+            raise ValueError("Unsupported group avatar.")
+        return value
+
+
+class GroupMemberAdd(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    member_ids: list[int] = Field(min_length=1, max_length=99)
+
+    @field_validator("member_ids")
+    @classmethod
+    def unique_members(cls, value: list[int]) -> list[int]:
+        if any(member_id <= 0 for member_id in value):
+            raise ValueError("Group members must be positive user IDs.")
+        return list(dict.fromkeys(value))
+
+
+class GroupNameUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    avatar_url: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_a_change(cls, value):
+        if isinstance(value, dict) and not value:
+            raise ValueError("At least one group field is required.")
+        if isinstance(value, dict) and "name" in value and value["name"] is None:
+            raise ValueError("Group name cannot be null.")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Group name cannot be empty.")
+        return value
+
+    @field_validator("avatar_url")
+    @classmethod
+    def valid_avatar(cls, value: str | None) -> str | None:
+        if value is not None and value not in AVATAR_PATHS:
+            raise ValueError("Unsupported group avatar.")
+        return value
 
 
 class ConversationParticipantResponse(BaseModel):
@@ -13,6 +98,7 @@ class ConversationParticipantResponse(BaseModel):
     display_name: str | None
     phone_number: str
     avatar_url: str | None
+    role: Literal["admin", "member"]
 
 
 class ConversationResponse(BaseModel):
@@ -20,6 +106,9 @@ class ConversationResponse(BaseModel):
 
     id: int
     type: str
+    current_user_role: Literal["admin", "member"]
+    created_by_id: int | None
+    member_count: int
     display_name: str
     avatar_url: str | None
     participants: list[ConversationParticipantResponse]
@@ -31,11 +120,16 @@ class ConversationResponse(BaseModel):
     message_request_status: Literal["pending", "accepted", "blocked"] | None
     message_request_direction: Literal["incoming", "outgoing"] | None
     message_request_blocked_by_me: bool
+    message_request_accepted_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
     @field_serializer(
-        "latest_message_at", "latest_activity_at", "created_at", "updated_at"
+        "latest_message_at",
+        "latest_activity_at",
+        "message_request_accepted_at",
+        "created_at",
+        "updated_at",
     )
     def serialize_utc(self, value: datetime | None) -> str | None:
         if value is None:

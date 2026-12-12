@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -374,3 +374,232 @@ def test_concurrent_direct_creation_uses_one_conversation(tmp_path) -> None:
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_group_membership_roles_admin_rules_and_rejoin(conversations_context) -> None:
+    client, factory = conversations_context
+    auth_a = login(client, factory, PHONE_A)
+    user_b_id = asyncio.run(add_user(factory, PHONE_B, "Bea Example"))
+    user_c_id = asyncio.run(add_user(factory, PHONE_C, "Casey Example"))
+    headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+    for user_id in (user_b_id, user_c_id):
+        added = client.post(
+            "/api/v1/contacts",
+            headers=headers_a,
+            json={"contact_user_id": user_id},
+        )
+        assert added.status_code == 200
+
+    created = client.post(
+        "/api/v1/conversations/groups",
+        headers=headers_a,
+        json={
+            "name": "  Study group  ",
+            "member_ids": [user_b_id, user_b_id],
+            "avatar_url": "/avatars/avatar-01.svg",
+        },
+    )
+    assert created.status_code == 201
+    group = created.json()
+    assert group["display_name"] == "Study group"
+    assert group["avatar_url"] == "/avatars/avatar-01.svg"
+    assert group["current_user_role"] == "admin"
+    assert group["created_by_id"] == auth_a["user"]["id"]
+    assert group["member_count"] == 2
+    assert {
+        member["role"]
+        for member in group["participants"]
+        if member["id"] == auth_a["user"]["id"]
+    } == {"admin"}
+    assert {
+        member["role"] for member in group["participants"] if member["id"] == user_b_id
+    } == {"member"}
+    group_id = group["id"]
+    assert (
+        client.get(f"/api/v1/conversations/{group_id}/members").json()
+        == group["participants"]
+    )
+    assert (
+        client.post(
+            "/api/v1/conversations/groups",
+            headers={"Origin": ORIGIN},
+            json={"name": "Missing CSRF", "member_ids": [user_b_id]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/conversations/groups",
+            headers=headers_a,
+            json={"name": "   ", "member_ids": [user_b_id]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/conversations/groups",
+            headers=headers_a,
+            json={"name": "Missing member", "member_ids": [999999]},
+        ).status_code
+        == 404
+    )
+
+    async def fail_membership_insert() -> None:
+        async with factory() as session:
+            await session.execute(
+                text(
+                    "CREATE TRIGGER fail_group_member BEFORE INSERT ON "
+                    "conversation_members BEGIN SELECT RAISE(ABORT, 'injected'); END"
+                )
+            )
+            await session.commit()
+
+    asyncio.run(fail_membership_insert())
+    failed_atomic_create = client.post(
+        "/api/v1/conversations/groups",
+        headers=headers_a,
+        json={"name": "Must rollback", "member_ids": [user_b_id]},
+    )
+    assert failed_atomic_create.status_code == 500
+
+    async def remove_insert_trigger_and_count_groups() -> int:
+        async with factory() as session:
+            await session.execute(text("DROP TRIGGER fail_group_member"))
+            count = await session.scalar(
+                select(func.count())
+                .select_from(Conversation)
+                .where(Conversation.type == "group")
+            )
+            await session.commit()
+            return count or 0
+
+    assert asyncio.run(remove_insert_trigger_and_count_groups()) == 1
+    with TestClient(app, raise_server_exceptions=False) as unauthenticated:
+        assert (
+            unauthenticated.post(
+                "/api/v1/conversations/groups",
+                headers={"Origin": ORIGIN, "X-CSRF-Token": "invalid"},
+                json={"name": "No session", "member_ids": [user_b_id]},
+            ).status_code
+            == 401
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        assert (
+            client_b.patch(
+                f"/api/v1/conversations/{group_id}",
+                headers=headers_b,
+                json={"name": "Renamed by member"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client_b.post(
+                f"/api/v1/conversations/{group_id}/members",
+                headers=headers_b,
+                json={"member_ids": [user_c_id]},
+            ).status_code
+            == 403
+        )
+
+    updated = client.patch(
+        f"/api/v1/conversations/{group_id}",
+        headers=headers_a,
+        json={"name": "Study group II"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["display_name"] == "Study group II"
+    assert (
+        client.post(
+            f"/api/v1/conversations/{group_id}/members",
+            headers=headers_a,
+            json={"member_ids": [user_b_id]},
+        ).status_code
+        == 409
+    )
+    added_member = client.post(
+        f"/api/v1/conversations/{group_id}/members",
+        headers=headers_a,
+        json={"member_ids": [user_c_id, user_c_id]},
+    )
+    assert added_member.status_code == 200
+    assert {member["id"] for member in added_member.json()["participants"]} == {
+        auth_a["user"]["id"],
+        user_b_id,
+        user_c_id,
+    }
+
+    async def get_group_member_joined_at() -> datetime:
+        async with factory() as session:
+            joined = await session.scalar(
+                select(ConversationMember.joined_at).where(
+                    ConversationMember.conversation_id == group_id,
+                    ConversationMember.user_id == user_c_id,
+                )
+            )
+            assert joined is not None
+            return joined
+
+    first_joined_at = asyncio.run(get_group_member_joined_at())
+
+    removed = client.delete(
+        f"/api/v1/conversations/{group_id}/members/{user_c_id}",
+        headers=headers_a,
+    )
+    assert removed.status_code == 200
+    assert user_c_id not in {member["id"] for member in removed.json()["participants"]}
+    rejoined = client.post(
+        f"/api/v1/conversations/{group_id}/members",
+        headers=headers_a,
+        json={"member_ids": [user_c_id]},
+    )
+    assert rejoined.status_code == 200
+
+    joined_again = asyncio.run(get_group_member_joined_at())
+    assert joined_again > first_joined_at
+    assert (
+        client.delete(
+            f"/api/v1/conversations/{group_id}/members/{user_c_id}",
+            headers=headers_a,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/conversations/{group_id}/leave", headers=headers_a
+        ).status_code
+        == 409
+    )
+    assert (
+        client.delete(
+            f"/api/v1/conversations/{group_id}/members/{user_b_id}",
+            headers=headers_a,
+        ).status_code
+        == 200
+    )
+    left = client.post(f"/api/v1/conversations/{group_id}/leave", headers=headers_a)
+    assert left.status_code == 204
+    assert left.content == b""
+    assert client.get(f"/api/v1/conversations/{group_id}").status_code == 404
+
+    async def verify_retained_history() -> None:
+        async with factory() as session:
+            retained = await session.get(Conversation, group_id)
+            assert retained is not None
+            members = (
+                await session.scalars(
+                    select(ConversationMember).where(
+                        ConversationMember.conversation_id == group_id
+                    )
+                )
+            ).all()
+            assert all(member.left_at is not None for member in members)
+            assert {member.user_id for member in members} == {
+                auth_a["user"]["id"],
+                user_b_id,
+                user_c_id,
+            }
+
+    asyncio.run(verify_retained_history())
