@@ -5,9 +5,10 @@ export type ConversationRowData = {
   name: string;
   avatarUrl: string | null;
   latestMessage: string | null;
-  timestamp: string | null;
+  timestamp: string;
   unreadCount: number;
   selected: boolean;
+  previewPrefix?: string;
 };
 
 export default function ConversationRow({ conversation }: { conversation: ConversationRowData }) {

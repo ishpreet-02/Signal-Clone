@@ -76,6 +76,50 @@ test("GET forwards cookies and does not fabricate Origin or send a body", async 
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
+test("contacts and conversation creation use the restricted allowlist", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method, origin: init.headers.get("origin"), csrf: init.headers.get("x-csrf-token") });
+    return Response.json({ id: 12 });
+  });
+  const contactsResponse = await GET(
+    request("contacts?search=Bea"),
+    context("contacts"),
+  );
+  assert.equal(contactsResponse.status, 200);
+  const createResponse = await POST(
+    request("conversations/direct", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" },
+      body: '{"participant_user_id":2}',
+    }),
+    context("conversations", "direct"),
+  );
+  assert.equal(createResponse.status, 200);
+  assert.deepEqual(seen.map(({ url, method }) => ({ url, method })), [
+    { url: "http://127.0.0.1:8000/api/v1/contacts?search=Bea", method: "GET" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/direct", method: "POST" },
+  ]);
+  assert.equal(seen[1].origin, "http://frontend.test");
+  assert.equal(seen[1].csrf, "token");
+});
+
+test("conversation IDs allow only positive decimal GET paths", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async () => Response.json({ id: 12 }));
+  const response = await GET(request("conversations/12"), context("conversations", "12"));
+  assert.equal(response.status, 200);
+  assert.equal(fetchMock.mock.calls[0].arguments[0].href, "http://127.0.0.1:8000/api/v1/conversations/12");
+  for (const value of ["0", "01", "-1", "1.2", "9007199254740992", "me"]) {
+    const rejected = await GET(request("untrusted"), context("conversations", value));
+    assert.equal(rejected.status, 404);
+  }
+  const rejectedMethod = await POST(
+    request("conversations/12", "POST", { body: "{}" }),
+    context("conversations", "12"),
+  );
+  assert.equal(rejectedMethod.status, 405);
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 for (const status of [401, 403, 422, 429]) {
   test(`preserves upstream ${status} responses and Retry-After`, async () => {
     mock.method(globalThis, "fetch", async (_url, init) => {

@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import ConversationSidebar from "./conversation-sidebar";
 import "./chats.css";
 
 function Icon({ name }: { name: string }) {
@@ -70,23 +71,7 @@ export default function ChatFrame({ children, activeConversation = false }: { ch
         </div>
       </nav>
 
-      <aside className="conversation-sidebar" aria-label="Conversations">
-        <header className="sidebar-header">
-          <h1>Chats</h1>
-          <div className="sidebar-actions">
-            <button type="button" aria-label="New message, coming soon" title="Coming Soon" disabled><Icon name="compose" /></button>
-            <button type="button" aria-label="More chat options" disabled><span aria-hidden="true">•••</span></button>
-          </div>
-        </header>
-        <div className="chat-search-row">
-          <label className="chat-search"><Icon name="search" /><input type="search" placeholder="Search" aria-label="Search conversations" disabled /></label>
-          <button type="button" className="filter-button" aria-label="Unread filter, unavailable until chats are added" title="Unread filter" disabled><Icon name="filter" /></button>
-        </div>
-        <div className="conversation-list" role="list" aria-label="Conversation list">
-          <div className="conversation-empty" role="status"><strong>No chats</strong><span>Recent chats will appear here.</span></div>
-        </div>
-        <div className="sidebar-footer"><span>Calls, Stories and linked devices</span><b>Coming Soon</b></div>
-      </aside>
+      <ConversationSidebar />
 
       <section className={`chat-workspace${activeConversation ? " active-chat-workspace" : ""}`} aria-label="Conversation workspace">
         {children}

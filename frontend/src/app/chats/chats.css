@@ -54,7 +54,9 @@
 .conversation-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; }
 .conversation-empty strong { font-size: 16px; font-weight: 500; }
 .conversation-empty span { color: #777b82; font-size: 13px; }
-.conversation-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 10px 16px; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; }
+.conversation-empty .sidebar-retry { padding: 8px 14px; border: 0; border-radius: 18px; background: #3a66ed; color: #fff; font: inherit; cursor: pointer; }
+.filter-button.is-active { background: #e8edff; color: #315dde; }
+.conversation-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 10px 16px; border: 0; background: #fff; color: inherit; text-align: left; text-decoration: none; cursor: pointer; }
 .conversation-row:hover, .conversation-row.is-selected { background: #f1f2f4; }
 .conversation-avatar { display: grid; place-items: center; width: 48px; height: 48px; flex: none; overflow: hidden; border-radius: 50%; background: #e3e8f1; color: #56677f; font-size: 18px; }
 .conversation-avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -63,6 +65,29 @@
 .conversation-row-title strong { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-row-title time, .conversation-row-preview > span { overflow: hidden; color: #777b82; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-row-preview b { display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #3a66ed; color: white; font-size: 11px; font-weight: 500; }
+.compose-back-button { display: grid; place-items: center; width: 32px; height: 34px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #383b40; cursor: pointer; }
+.compose-back-button:hover { background: #f0f1f3; }
+.compose-back-button > span { font-size: 32px; line-height: 1; }
+.compose-sidebar-header { justify-content: flex-start; gap: 10px; }
+.compose-sidebar-header h1 { flex: 1; font-size: 18px; }
+.compose-group-button { padding: 7px 10px; border: 0; border-radius: 16px; background: transparent; color: #757a82; font: inherit; font-size: 12px; cursor: not-allowed; }
+.compose-search-row { flex: none; padding: 4px 16px 14px; }
+.compose-contact-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.compose-discovery-action { padding: 8px 18px; border-bottom: 1px solid #ececef; }
+.compose-discovery-action button { padding: 7px 12px; border: 0; border-radius: 18px; background: #eef2ff; color: #315dde; font: inherit; font-size: 13px; cursor: pointer; }
+.compose-status { margin: 0; padding: 16px 20px; color: #73777e; font-size: 13px; line-height: 1.45; }
+.compose-status.is-error { color: #b42318; }
+.compose-contact-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 68px; padding: 9px 16px; }
+.compose-contact-label { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }
+.compose-contact-label strong, .compose-contact-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compose-contact-label strong { font-size: 14px; font-weight: 500; }
+.compose-contact-label > span { color: #777b82; font-size: 12px; }
+.compose-contact-select { display: block; width: 100%; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; }
+.compose-contact-select:hover:not(:disabled) { background: #f1f2f4; }
+.compose-contact-select:disabled { cursor: wait; }
+.compose-contact-action { flex: none; padding: 7px 14px; border: 0; border-radius: 18px; background: #3a66ed; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.compose-contact-action:disabled { opacity: .65; cursor: wait; }
+.compose-contact-opening { color: #777b82; font-size: 12px; }
 .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding: 14px 18px; border-top: 1px solid #ececef; color: #767a80; font-size: 11px; }
 .sidebar-footer b { color: #555a62; font-weight: 500; }
 .chat-workspace { position: relative; display: grid; place-items: center; min-width: 0; overflow: hidden; background: #f7f7f7; }

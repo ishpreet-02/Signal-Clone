@@ -1,0 +1,307 @@
+"use client";
+
+import Image from "next/image";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useAuth } from "@/auth/auth-provider";
+import ConversationRow, { type ConversationRowData } from "./conversation-row";
+
+type ConversationApiItem = {
+  id: number;
+  type: "direct" | "group";
+  display_name: string;
+  avatar_url: string | null;
+  latest_message: string | null;
+  latest_message_sender_id: number | null;
+  latest_activity_at: string;
+  unread_count: number;
+  participants: Array<{ id: number; display_name: string | null; phone_number: string }>;
+};
+
+type Contact = {
+  id: number;
+  phone_number: string;
+  display_name: string | null;
+  avatar_url: string | null;
+};
+
+type ApiUser = Contact;
+
+function Icon({ name }: { name: "search" | "back" }) {
+  return name === "search" ? (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+  ) : <span aria-hidden="true">‹</span>;
+}
+
+function formatTimestamp(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  if (sameDay) return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+}
+
+function displayName(contact: Contact): string {
+  return contact.display_name?.trim() || contact.phone_number;
+}
+
+function ContactAvatar({ contact, size = 44 }: { contact: Contact; size?: number }) {
+  return <span className="conversation-avatar" style={{ width: size, height: size }}>
+    {contact.avatar_url ? <Image src={contact.avatar_url} alt="" width={size} height={size} /> : <span>{displayName(contact).slice(0, 1).toUpperCase()}</span>}
+  </span>;
+}
+
+function ContactRow({ contact, action }: { contact: Contact; action?: ReactNode }) {
+  return <div className="compose-contact-row">
+    <ContactAvatar contact={contact} />
+    <span className="compose-contact-label"><strong>{displayName(contact)}</strong><span>{contact.phone_number}</span></span>
+    {action}
+  </div>;
+}
+
+function ContactPicker({ onBack }: { onBack: () => void }) {
+  const { user, getCsrfToken, refreshSession } = useAuth();
+  const router = useRouter();
+  const [search, setSearch] = useState("");
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [discovery, setDiscovery] = useState<ApiUser | null>(null);
+  const [discoveryStatus, setDiscoveryStatus] = useState("");
+  const [busyContactId, setBusyContactId] = useState<number | null>(null);
+
+  const normalizedPhone = useMemo(() => {
+    const parsed = parsePhoneNumberFromString(search.trim());
+    return parsed?.isValid() ? parsed.number : null;
+  }, [search]);
+  const hasInternationalNumberPrefix = search.trim().startsWith("+");
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const suffix = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : "";
+        const response = await fetch(`/api/v1/contacts${suffix}`, { cache: "no-store" });
+        if (response.status === 401) {
+          void refreshSession();
+          throw new Error("Your session has expired. Sign in again.");
+        }
+        if (!response.ok) throw new Error("Contacts are unavailable. Try again.");
+        const data: unknown = await response.json();
+        if (!Array.isArray(data)) throw new Error("Contacts are unavailable. Try again.");
+        if (active) setContacts(data as Contact[]);
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : "Contacts are unavailable. Try again.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, search.trim() ? 180 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [refreshSession, search]);
+
+  const savedIds = useMemo(() => new Set(contacts.map((contact) => contact.id)), [contacts]);
+  const isSelf = normalizedPhone !== null && normalizedPhone === user?.phone_number;
+
+  const discover = useCallback(async () => {
+    if (!normalizedPhone) {
+      setDiscoveryStatus("Enter a valid international phone number, including + and the country code.");
+      return;
+    }
+    if (isSelf) {
+      setDiscoveryStatus("You cannot add yourself as a contact.");
+      return;
+    }
+    setDiscovery(null);
+    setDiscoveryStatus("Searching…");
+    try {
+      const response = await fetch(`/api/v1/users/search?phone_number=${encodeURIComponent(normalizedPhone)}`, { cache: "no-store" });
+      if (response.status === 404) {
+        setDiscoveryStatus("No registered user found for that number.");
+        return;
+      }
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) throw new Error("User search failed. Try again.");
+      setDiscovery(await response.json() as ApiUser);
+      setDiscoveryStatus("");
+    } catch (cause) {
+      setDiscoveryStatus(cause instanceof Error ? cause.message : "User search failed. Try again.");
+    }
+  }, [isSelf, normalizedPhone, refreshSession]);
+
+  async function addContact(contact: ApiUser) {
+    setBusyContactId(contact.id);
+    setDiscoveryStatus("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/contacts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ contact_user_id: contact.id }),
+      });
+      if (response.status === 409) throw new Error("This user is already in your contacts.");
+      if (response.status === 404) throw new Error("Registered user not found.");
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (response.status === 403) throw new Error("This request could not be verified. Refresh and try again.");
+      if (!response.ok) throw new Error("Unable to add this contact. Try again.");
+      const saved = await response.json() as Contact;
+      setContacts((current) => [...current, saved]);
+      setDiscovery(saved);
+    } catch (cause) {
+      setDiscoveryStatus(cause instanceof Error ? cause.message : "Unable to add this contact. Try again.");
+    } finally {
+      setBusyContactId(null);
+    }
+  }
+
+  async function startConversation(contact: Contact) {
+    setBusyContactId(contact.id);
+    setError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/conversations/direct", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ participant_user_id: contact.id }),
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (response.status === 403) throw new Error("This request could not be verified. Refresh and try again.");
+      if (!response.ok) throw new Error("Unable to open this conversation. Try again.");
+      const conversation = await response.json() as { id: number };
+      router.push(`/chats/${conversation.id}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to open this conversation. Try again.");
+    } finally {
+      setBusyContactId(null);
+    }
+  }
+
+  return (
+    <>
+      <header className="sidebar-header compose-sidebar-header">
+        <button type="button" className="compose-back-button" onClick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
+        <h1>New message</h1>
+        <button type="button" className="compose-group-button" title="Coming Soon" aria-label="New group, coming soon" disabled>New group</button>
+      </header>
+      <div className="compose-search-row">
+        <label className="chat-search"><Icon name="search" /><input autoFocus type="search" value={search} onChange={(event) => { setSearch(event.target.value); setDiscovery(null); setDiscoveryStatus(""); }} placeholder="Search name or phone number" aria-label="Search contacts or enter an international number" /></label>
+      </div>
+      <div className="compose-contact-list" aria-live="polite">
+        {hasInternationalNumberPrefix && <div className="compose-discovery-action"><button type="button" onClick={() => void discover()}>Find by phone number</button></div>}
+        {discoveryStatus && <p className="compose-status" role="status">{discoveryStatus}</p>}
+        {discovery && <ContactRow contact={discovery} action={savedIds.has(discovery.id) ?
+          <button type="button" className="compose-contact-action" onClick={() => void startConversation(discovery)} disabled={busyContactId === discovery.id}>{busyContactId === discovery.id ? "Opening…" : "Message"}</button> :
+          <button type="button" className="compose-contact-action" onClick={() => void addContact(discovery)} disabled={busyContactId === discovery.id}>{busyContactId === discovery.id ? "Adding…" : "Add"}</button>} />}
+        {loading && <p className="compose-status" role="status">Loading contacts…</p>}
+        {error && <p className="compose-status is-error" role="alert">{error}</p>}
+        {!loading && !error && contacts.length === 0 && !discovery && <p className="compose-status">No saved contacts found.</p>}
+        {!loading && contacts.map((contact) => <button type="button" className="compose-contact-select" key={contact.id} onClick={() => void startConversation(contact)} disabled={busyContactId !== null}>
+          <ContactRow contact={contact} action={busyContactId === contact.id ? <span className="compose-contact-opening">Opening…</span> : undefined} />
+        </button>)}
+      </div>
+    </>
+  );
+}
+
+export default function ConversationSidebar() {
+  const pathname = usePathname();
+  const { status, user, refreshSession } = useAuth();
+  const [conversations, setConversations] = useState<ConversationApiItem[]>([]);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [composing, setComposing] = useState(false);
+
+  const loadConversations = useCallback(async () => {
+    setLoadState("loading");
+    setError("");
+    try {
+      const response = await fetch("/api/v1/conversations", { cache: "no-store" });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) throw new Error("Conversations are unavailable. Try again.");
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error("Conversations are unavailable. Try again.");
+      setConversations(data as ConversationApiItem[]);
+      setLoadState("ready");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Conversations are unavailable. Try again.");
+      setLoadState("error");
+    }
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    const timer = window.setTimeout(() => void loadConversations(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadConversations, status]);
+
+  const visibleConversations = useMemo(() => conversations.filter((conversation) => {
+    if (unreadOnly && conversation.unread_count === 0) return false;
+    const term = search.trim().toLocaleLowerCase();
+    if (!term) return true;
+    return conversation.display_name.toLocaleLowerCase().includes(term) ||
+      (conversation.latest_message ?? "").toLocaleLowerCase().includes(term) ||
+      conversation.participants.some((participant) => participant.phone_number.includes(term));
+  }), [conversations, search, unreadOnly]);
+
+  if (composing) return <aside className="conversation-sidebar is-composing" aria-label="New message">
+    <ContactPicker onBack={() => setComposing(false)} />
+  </aside>;
+
+  return (
+    <aside className="conversation-sidebar" aria-label="Conversations">
+      <header className="sidebar-header">
+        <h1>Chats</h1>
+        <div className="sidebar-actions">
+          <button type="button" aria-label="New message" title="New message" onClick={() => setComposing(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
+          <button type="button" aria-label="More chat options" disabled><span aria-hidden="true">•••</span></button>
+        </div>
+      </header>
+      <div className="chat-search-row">
+        <label className="chat-search"><Icon name="search" /><input type="search" placeholder="Search" aria-label="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <button type="button" className={`filter-button${unreadOnly ? " is-active" : ""}`} aria-label={unreadOnly ? "Show all conversations" : "Show unread conversations"} title="Unread filter" aria-pressed={unreadOnly} onClick={() => setUnreadOnly((value) => !value)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M7 12h10m-7 5h4" /></svg></button>
+      </div>
+      <div className="conversation-list" role="list" aria-label="Conversation list" aria-live="polite">
+        {loadState === "loading" && <div className="conversation-empty" role="status"><strong>Loading chats…</strong></div>}
+        {loadState === "error" && <div className="conversation-empty" role="alert"><strong>{error}</strong><button type="button" className="sidebar-retry" onClick={() => void loadConversations()}>Try again</button></div>}
+        {loadState === "ready" && conversations.length === 0 && <div className="conversation-empty" role="status"><strong>No chats</strong><span>Recent chats will appear here.</span></div>}
+        {loadState === "ready" && conversations.length > 0 && visibleConversations.length === 0 && <div className="conversation-empty" role="status"><strong>No matching chats</strong><span>Try another search.</span></div>}
+        {loadState === "ready" && visibleConversations.map((item) => {
+          const row: ConversationRowData = {
+            id: String(item.id),
+            name: item.display_name,
+            avatarUrl: item.avatar_url,
+            latestMessage: item.latest_message,
+            previewPrefix: item.latest_message_sender_id === user?.id ? "You: " : item.type === "group"
+              ? `${item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.display_name || item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.phone_number || ""}: `
+              : "",
+            timestamp: formatTimestamp(item.latest_activity_at),
+            unreadCount: item.unread_count,
+            selected: pathname === `/chats/${item.id}`,
+          };
+          return <div role="listitem" key={item.id}><ConversationRow conversation={row} /></div>;
+        })}
+      </div>
+      <div className="sidebar-footer"><span>Calls, Stories and linked devices</span><b>Coming Soon</b></div>
+    </aside>
+  );
+}

@@ -5,7 +5,11 @@ const allowedEndpoints: Record<string, readonly string[]> = {
   "auth/verify-otp": ["POST"],
   "auth/csrf": ["GET"],
   "auth/logout": ["POST"],
+  "contacts": ["GET", "POST"],
+  "users/search": ["GET"],
   "users/me": ["GET", "PATCH"],
+  "conversations": ["GET"],
+  "conversations/direct": ["POST"],
 };
 
 const forwardedHeaders = [
@@ -51,9 +55,11 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   }
 
   const endpoint = path.join("/");
+  const conversationIdPath = path.length === 2 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1]));
   const allowedMethods = Object.hasOwn(allowedEndpoints, endpoint)
     ? allowedEndpoints[endpoint]
-    : undefined;
+    : conversationIdPath ? ["GET"] : undefined;
   if (!allowedMethods) return errorResponse(404, "Endpoint not found.");
   if (!allowedMethods.includes(request.method)) {
     return errorResponse(405, "Method not allowed.");
