@@ -39,6 +39,7 @@ from app.features.auth.service import (
     request_otp,
     verify_otp,
 )
+from app.features.users.service import is_profile_complete
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -150,7 +151,7 @@ async def verify_otp_endpoint(
         csrf_token = csrf_token_for_session(db_session.id, settings)
         response_data = OTPVerificationResponse(
             is_new_user=result.account_created,
-            profile_complete=bool(result.user.display_name),
+            profile_complete=is_profile_complete(result.user),
             expires_in=settings.jwt_expire_minutes * 60,
             csrf_token=csrf_token,
             user=AuthenticatedUserResponse(

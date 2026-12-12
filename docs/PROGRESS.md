@@ -75,7 +75,7 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
-**Phase 1D.1 — CSRF protection.**
+**Phase 1D.2 — Authenticated user profile APIs: implemented and automated tests passed.**
 
 - Implemented session-bound HMAC CSRF tokens, `GET /api/v1/auth/csrf`, a CSRF
   token in successful OTP verification responses, and a reusable authenticated
@@ -85,14 +85,18 @@ Phase 1B results observed in this environment:
   `backend/app/main.py`, `backend/.env.example`, and
   `backend/tests/test_authentication.py`. A separate local CSRF secret was
   generated in ignored `backend/.env`.
-- **Awaiting runtime verification:** this environment cannot start the existing
-  virtual-environment Python interpreter, so pytest and Alembic check could not
-  run. The user's earlier 45-test result predates these changes.
-- Native Ruff lint and format checks passed (34 files). The new isolated tests
-  cover token retrieval, session binding, protected writes, Origin validation,
-  inactive sessions, secret configuration, and login rollback.
-- Next proposed task: Phase 1D profile management and logout, after Phase 1D.1
-  is verified and the user directs the next phase.
+- Phase 1D.2 adds authenticated `GET /api/v1/users/me` and CSRF-protected
+  `PATCH /api/v1/users/me`, shared profile completion logic, UTC timestamp
+  serialization, an eight-avatar allowlist, and isolated profile tests.
+- Phase 1D.2 files: `backend/app/features/users/schemas.py`, `service.py`,
+  `router.py`, `backend/app/features/auth/router.py`, `backend/app/main.py`,
+  `backend/tests/test_users.py`, and this progress record.
+- Latest actual checks: 68 pytest tests passed, Ruff lint passed, Ruff format
+  check passed (38 files), and Alembic detected no new upgrade operations.
+  Pytest includes the Phase 1D.1 CSRF tests. The existing Python environment
+  required execution outside the sandbox.
+- Manual profile endpoint verification remains pending. Next proposed phase:
+  logout and session revocation, when directed by the user.
 
 ## Roadmap
 

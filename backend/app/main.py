@@ -2,10 +2,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.database.connection import engine
 from app.features.auth.router import router as auth_router
+from app.features.users.router import router as users_router
 
 settings = get_settings()
 
@@ -27,17 +29,24 @@ app = FastAPI(
 
 @app.middleware("http")
 async def add_otp_cache_control(request, call_next):
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        if request.url.path != "/api/v1/users/me":
+            raise
+        response = JSONResponse(status_code=500, content={"detail": "Request failed."})
     if request.url.path in {
         "/api/v1/auth/request-otp",
         "/api/v1/auth/verify-otp",
         "/api/v1/auth/csrf",
+        "/api/v1/users/me",
     }:
         response.headers["Cache-Control"] = "no-store"
     return response
 
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(users_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])
