@@ -13,11 +13,11 @@ claims of implemented functionality.
 | HS256 JWT | Future | Simple initial signing model; secret rotation must be handled later. |
 | HttpOnly primary JWT cookie | Future | Reduces JavaScript token exposure; requires CSRF protections. |
 | Database-backed session revocation | Schema implemented, behavior future | Supports logout/revocation at the cost of a database lookup. |
-| Same-origin Next.js Route Handler REST proxy | Future | Simplifies cookie handling; adds proxy layer. |
+| Same-origin Next.js Route Handler REST proxy | Implemented | Simplifies cookie handling; adds proxy layer. |
 | Session-bound HMAC CSRF + exact Origin | Origin check partly implemented | Cookie flows need CSRF; exact Origin is intentionally strict. |
-| REST writes for durable operations | Future | Clear request/response semantics for persisted actions. |
-| Native WebSocket real-time events | Future | Direct event delivery without polling. |
-| Short-lived single-use WebSocket tickets | Future | Avoids sending a primary cookie/token over WebSocket auth. |
+| REST writes for durable operations | Implemented | Clear request/response semantics for persisted actions. |
+| Native WebSocket real-time events | Implemented for direct messaging | Direct event delivery without polling. |
+| Short-lived single-use WebSocket tickets | Implemented | Avoids sending a primary cookie/token over WebSocket auth. |
 | Single backend worker/instance initially | Future deployment constraint | Fits SQLite; limits horizontal scale. |
 | No Redis or microservices initially | Approved | Keeps take-home scope manageable. |
 | Signal Desktop-inspired responsive website | Future UI | Browser website, not a native application. |

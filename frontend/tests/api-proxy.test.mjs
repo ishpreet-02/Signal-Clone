@@ -120,6 +120,57 @@ test("conversation IDs allow only positive decimal GET paths", async () => {
   assert.equal(fetchMock.mock.callCount(), 1);
 });
 
+test("message retrieval and submission paths plus WS ticket have explicit methods", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method, csrf: init.headers.get("x-csrf-token") });
+    return Response.json({ ok: true });
+  });
+  const history = await GET(request("conversations/12/messages?limit=25"), context("conversations", "12", "messages"));
+  const send = await POST(request("conversations/12/messages", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" }, body: "{}",
+  }), context("conversations", "12", "messages"));
+  const ticket = await POST(request("auth/ws-ticket", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" }, body: "{}",
+  }), context("auth", "ws-ticket"));
+  assert.equal(history.status, 200);
+  assert.equal(send.status, 200);
+  assert.equal(ticket.status, 200);
+  assert.deepEqual(seen.map(({ url, method }) => ({ url, method })), [
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/messages?limit=25", method: "GET" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/messages", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/auth/ws-ticket", method: "POST" },
+  ]);
+  assert.equal(seen[1].csrf, "token");
+  assert.equal(seen[2].csrf, "token");
+  const rejected = await POST(request("conversations/12/messages/admin", "POST", { body: "{}" }), context("conversations", "12", "messages", "admin"));
+  assert.equal(rejected.status, 404);
+});
+
+test("message request actions allow only accept and block POST paths", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method });
+    return Response.json({ message_request_status: "accepted" });
+  });
+  const accepted = await POST(request("conversations/12/request/accept", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" },
+  }), context("conversations", "12", "request", "accept"));
+  const blocked = await POST(request("conversations/12/request/block", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" },
+  }), context("conversations", "12", "request", "block"));
+  assert.equal(accepted.status, 200);
+  assert.equal(blocked.status, 200);
+  assert.deepEqual(seen, [
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/request/accept", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/request/block", method: "POST" },
+  ]);
+  const invalidAction = await POST(request("untrusted", "POST"), context("conversations", "12", "request", "report"));
+  const wrongMethod = await GET(request("untrusted"), context("conversations", "12", "request", "accept"));
+  assert.equal(invalidAction.status, 404);
+  assert.equal(wrongMethod.status, 405);
+});
+
 for (const status of [401, 403, 422, 429]) {
   test(`preserves upstream ${status} responses and Retry-After`, async () => {
     mock.method(globalThis, "fetch", async (_url, init) => {
