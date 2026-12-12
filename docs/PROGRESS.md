@@ -143,6 +143,44 @@ Phase 1B results observed in this environment:
   data source. `/settings` and conversations are not implemented. Next proposed
   phase: Phase 4 — contacts and conversations API integration, when instructed.
 
+**Phase 3C + Phase 3D — Conversation interface and menus: implemented; interactive browser verification pending.**
+
+- Refactored the shared shell into `frontend/src/app/chats/chat-frame.tsx`
+  without changing the empty `/chats` presentation. Added typed conversation
+  data in `conversation-types.ts`, reusable `ConversationHeader`,
+  `MessageList`, `MessageBubble`, and `MessageComposer` components, and a
+  protected `/chats/[id]` route. The active view supports incoming/outgoing and
+  group messages, wrapping, date and unread dividers, timestamps, all four
+  delivery status marks, optional typing labels, independently scrolling
+  messages, Enter-to-send and Shift+Enter newlines. The composer exposes a
+  typed callback and does not clear the draft or imply delivery unless a future
+  caller confirms acceptance.
+- Development-only direct and group fixtures are isolated in
+  `frontend/src/app/chats/fixtures/development-conversations.ts`, dynamically
+  loaded only in development for explicit `development-preview` IDs. The
+  production `/chats` list remains empty and no backend data is fabricated.
+- Added the accessible conversation dropdown, info panel, reusable confirmation
+  dialog, and Coming Soon dialog in `conversation-menu.tsx` and
+  `conversation-dialogs.tsx`. Escape, outside-click, keyboard menu navigation,
+  focus trapping/restoration, functional existing logout, and non-operational
+  call/search/attachment/emoji actions are handled without claiming unsupported
+  work succeeded.
+- Reference material: user-approved Signal Desktop empty-workspace screenshot,
+  [Signal's official brand page](https://signal.org/brand/), and [Signal Support's
+  Desktop chat color/theme guidance](https://support.signal.org/hc/en-us/articles/360007320951-Chat-Colors-Wallpaper-and-Themes).
+  Signal's desktop screenshot archive linked from its brand page could not be
+  opened by the reference browser. Components and icons are independently
+  implemented; no application code or downloadable screenshots were copied.
+- Actual checks: `npm run lint`, `npx tsc --noEmit`, and `npm run build` passed.
+  The build includes `/chats/[id]` as a partial-prerendered route. The local
+  dev server returned HTTP 200 for `/chats` and both fixture URLs, and its log
+  showed no instant-navigation or prerender error. Browser automation is
+  unavailable, so message layout, scrolling, composer keyboard input, menu and
+  dialog interaction, and visual comparison remain awaiting manual verification.
+  A production-output scan found none of the development fixture names.
+- Next proposed phase remains Phase 4 — contacts and conversations APIs, after
+  browser review when available.
+
 ## Current next task
 
 Phase 4 — contacts and conversations APIs, when instructed. First verify the

@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -35,7 +36,6 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 const publicRoutes = new Set(["/", "/login", "/verify"]);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
@@ -132,6 +132,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [refreshSession]);
 
+  const value = useMemo(() => ({
+    user, status, error, csrfToken, refreshSession, getCsrfToken,
+    setAuthenticatedUser, logout,
+  }), [user, status, error, csrfToken, refreshSession, getCsrfToken, setAuthenticatedUser, logout]);
+
+  return (
+    <AuthContext.Provider value={value}>
+      <Suspense fallback={null}><AuthRedirector /></Suspense>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+function AuthRedirector() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { user, status } = useAuth();
+
   useEffect(() => {
     if (status === "loading" || status === "error") return;
     const isPublic = publicRoutes.has(pathname);
@@ -151,16 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [pathname, router, status, user]);
 
-  const value = useMemo(() => ({
-    user, status, error, csrfToken, refreshSession, getCsrfToken,
-    setAuthenticatedUser, logout,
-  }), [user, status, error, csrfToken, refreshSession, getCsrfToken, setAuthenticatedUser, logout]);
-
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return null;
 }
 
 export function AuthEntryGate({ children }: { children: ReactNode }) {
