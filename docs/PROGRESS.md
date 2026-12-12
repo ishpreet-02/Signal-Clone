@@ -82,21 +82,71 @@ Phase 1B results observed in this environment:
 - The user reported that the preceding Alembic check detected no new upgrade
   operations; it was not rerun during this documentation update.
 
+## Latest implementation status
+
+**Phase 2D — Authentication integration: implemented; browser verification pending.**
+
+### Instant-navigation correction
+
+- Root cause: with `cacheComponents` and `partialPrefetching` enabled,
+  `AuthProvider` conditionally returned a loading/error shell instead of its
+  `children` while session state was unresolved. That prevented Next.js 16.5.1
+  from reaching the `/chats` page segment during instant-navigation validation.
+- Changed `frontend/src/auth/auth-provider.tsx` so the root provider always
+  renders its route children. Existing session restoration and redirect effects
+  remain in the provider; loading/error rendering now occurs inside `/chats`,
+  and the sign-in/verification entry pages gate their own forms while session
+  restoration runs. No route-specific `instant = false` opt-out or global
+  validation setting was added.
+- Actual checks: `npm run lint`, `npx tsc --noEmit`, and `npm run build` passed.
+  The local dev server returned HTTP 200 for `/chats`; its log showed no
+  instant-navigation validation error after the change. Authenticated session
+  restoration and redirects were not manually exercised because browser access
+  was unavailable; those checks remain pending.
+
+- Added `frontend/src/auth/auth-provider.tsx` and wrapped the app in it from
+  `frontend/src/app/layout.tsx`. The provider restores the current profile via
+  `GET /api/v1/users/me`, keeps user state and the session-bound CSRF token in
+  memory, separates unauthenticated responses from connection/server errors,
+  applies route redirects for profile completion, and revokes sessions through
+  the existing logout endpoint. JWT handling remains in the existing HttpOnly
+  cookie. Existing OTP verification now hands its authenticated user response
+  to the provider; profile setup consumes shared profile state and CSRF access,
+  then refreshes shared state after saving. No backend or proxy changes were made.
+- Actual checks for Phase 2D: `npm run lint`, `npx tsc --noEmit`, and
+  `npm run build` passed. Live checks for restoration, protected-route behavior,
+  profile-completion redirects, and logout remain pending because browser
+  automation was unavailable.
+- **Phase 3A — Signal Desktop application shell: implemented.** Added protected
+  `/chats` in `frontend/src/app/chats/page.tsx` and scoped layout styles in
+  `chats.css`. It includes the navigation rail, actual authenticated profile
+  avatar, account menu/logout, placeholders, and empty conversation workspace.
+- **Phase 3B — Conversation sidebar and empty workspace: implemented.** The
+  shell includes the Chats heading, search field, compose and unread-filter
+  controls, scrollable conversation-list container, no-chat state, and
+  Signal-style welcome workspace. Reusable conversation-row rendering and data
+  support are in `conversation-row.tsx`. No fake conversations or messages are
+  shown; compose/search/filter actions are unavailable pending conversation
+  APIs. Profile setup CSS and layout spacing were not changed.
+- Actual checks for Phase 3A/3B: `npm run lint`, `npx tsc --noEmit`, and
+  `npm run build` passed. `/chats` returned HTTP 200 from the local Next.js
+  server. Desktop/mobile geometry, live logout, and visual comparison remain
+  awaiting browser verification because the browser host could not be reached.
+- References: the user-provided Signal Desktop empty-state screenshot and the
+  [official Signal Brand Assets guidelines](https://signal.org/brand/). The
+  artwork and interface components were implemented independently. The official
+  guidelines caution against confusingly similar Signal brand assets, so no
+  downloaded logo or application source was used.
+- The local Next dev server already on port 3000 was left running.
+- Remaining scope: conversation APIs and chat behavior are not implemented;
+  compose/search/filter controls are intentionally unavailable with the empty
+  data source. `/settings` and conversations are not implemented. Next proposed
+  phase: Phase 4 — contacts and conversations API integration, when instructed.
+
 ## Current next task
 
-**Phase 2C — Profile setup viewport alignment: CSS updated; visual checks pending.**
-
-- Changed only `frontend/src/app/setup-profile/setup-profile.css`: tightened
-  top spacing, logo/heading gaps, avatar preview and option dimensions, grid row
-  spacing, display-name spacing and button margin. Added desktop height breakpoints
-  while preserving the four-column avatar grid and natural page overflow.
-- Actual checks: `npm run lint`, `npx tsc --noEmit`, and `npm run build`
-  passed. A Playwright attempt to inspect `/setup-profile` redirected to
-  `/login` because the browser did not have an incomplete authenticated
-  profile. Required visual checks at 1920×1080, 1440×900, and 1366×768 remain
-  pending; do not treat viewport fit as visually verified.
-- Next: inspect the setup form in an authenticated incomplete-profile session
-  at the requested desktop sizes.
+Phase 4 — contacts and conversations APIs, when instructed. First verify the
+auth and empty-shell behavior in a browser at desktop and mobile viewport sizes.
 
 **Phase 2B.3 — OTP verification page: implemented; destination screens pending.**
 

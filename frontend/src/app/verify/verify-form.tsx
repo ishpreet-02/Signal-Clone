@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/auth/auth-provider";
 
 type Challenge = {
   challengeId: string;
@@ -30,6 +31,7 @@ function readChallenge(): Challenge | null {
 
 export default function VerifyForm() {
   const router = useRouter();
+  const { setAuthenticatedUser } = useAuth();
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [now, setNow] = useState(0);
   const [otp, setOtp] = useState("");
@@ -83,13 +85,22 @@ export default function VerifyForm() {
         return;
       }
       const data: unknown = await response.json();
-      if (!data || typeof data !== "object" || typeof (data as { profile_complete?: unknown }).profile_complete !== "boolean") {
+      if (!data || typeof data !== "object" || typeof (data as { profile_complete?: unknown }).profile_complete !== "boolean" ||
+          !(data as { user?: unknown }).user || typeof (data as { user?: unknown }).user !== "object") {
+        setError("Authentication succeeded, but the response was unexpected. Please sign in again.");
+        return;
+      }
+      const verified = data as {
+        profile_complete: boolean;
+        user: { id: number; phone_number: string; display_name: string | null; avatar_url: string | null };
+      };
+      if (typeof verified.user.id !== "number" || typeof verified.user.phone_number !== "string") {
         setError("Authentication succeeded, but the response was unexpected. Please sign in again.");
         return;
       }
       sessionStorage.removeItem(storageKey);
-      // CSRF can be retrieved from /api/v1/auth/csrf when authenticated writes are added.
-      router.replace((data as { profile_complete: boolean }).profile_complete ? "/chats" : "/setup-profile");
+      setAuthenticatedUser({ ...verified.user, profile_complete: verified.profile_complete });
+      router.replace(verified.profile_complete ? "/chats" : "/setup-profile");
     } catch {
       setError("Unable to verify the code. Check your connection and try again.");
     } finally {

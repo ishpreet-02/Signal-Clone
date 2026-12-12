@@ -1,11 +1,13 @@
 import Link from "next/link";
 
+import { AuthEntryGate } from "@/auth/auth-provider";
 import "../login/login.css";
 import "./verify.css";
 import VerifyForm from "./verify-form";
 
 export default function VerifyPage() {
   return (
+    <AuthEntryGate>
     <main className="login-page">
       <Link className="login-back" href="/login"><span aria-hidden="true">←</span> Back</Link>
       <div className="login-content">
@@ -19,5 +21,6 @@ export default function VerifyPage() {
         <VerifyForm />
       </div>
     </main>
+    </AuthEntryGate>
   );
 }

@@ -1,11 +1,13 @@
 import Link from "next/link";
 
+import { AuthEntryGate } from "@/auth/auth-provider";
 import PhoneForm from "./phone-form";
 import "flag-icons/css/flag-icons.min.css";
 import "./login.css";
 
 export default function LoginPage() {
   return (
+    <AuthEntryGate>
     <main className="login-page">
       <Link className="login-back" href="/" aria-label="Back to home">
         <span aria-hidden="true">←</span> Back
@@ -21,5 +23,6 @@ export default function LoginPage() {
         <PhoneForm />
       </div>
     </main>
+    </AuthEntryGate>
   );
 }
