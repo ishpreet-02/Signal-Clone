@@ -15,6 +15,12 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite+aiosqlite:///{(BACKEND_DIR / 'signal.db').as_posix()}"
     database_busy_timeout_ms: int = Field(default=5000, gt=0)
     database_wal_enabled: bool = True
+    mock_otp: str = Field(default="123456", pattern=r"^\d{6}$")
+    otp_expire_minutes: int = Field(default=5, gt=0)
+    otp_max_attempts: int = Field(default=5, gt=0)
+    otp_resend_cooldown_seconds: int = Field(default=30, gt=0)
+    otp_max_requests_per_hour: int = Field(default=10, gt=0)
+    trusted_origins: list[str] = ["http://localhost:3000"]
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

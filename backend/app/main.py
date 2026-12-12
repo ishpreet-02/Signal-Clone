@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.database.connection import engine
+from app.features.auth.router import router as auth_router
 
 settings = get_settings()
 
@@ -22,6 +23,17 @@ app = FastAPI(
     debug=settings.debug,
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def add_otp_cache_control(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/api/v1/auth/request-otp":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.include_router(auth_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])
