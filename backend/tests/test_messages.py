@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -17,6 +18,7 @@ from app.database.base import Base
 from app.database.connection import build_engine, get_db
 from app.features.auth.models import OTPChallenge, Session
 from app.features.auth.websocket_tickets import TicketRateLimitError, TicketStore
+from app.features.contacts.models import Contact
 from app.features.conversations.models import Conversation, ConversationMember
 from app.features.messages.models import Message, MessageReceipt
 from app.features.users.models import User
@@ -196,7 +198,393 @@ def test_message_persistence_idempotency_receipts_and_preview(messages_context) 
     assert read is False
     conversations = client.get("/api/v1/conversations")
     assert conversations.status_code == 200
-    assert conversations.json()[0]["latest_message"] == "Hello there!"
+    by_id = {row["id"]: row for row in conversations.json()}
+    assert [row["id"] for row in conversations.json()] == [other_id, conversation_id]
+    assert by_id[conversation_id]["latest_message"] == "Hello there!"
+    assert by_id[conversation_id]["unread_count"] == 0
+    assert by_id[other_id]["latest_message"] is None
+    assert by_id[other_id]["unread_count"] == 0
+
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        login(client_b, factory, PHONE_B)
+        recipient_conversations = client_b.get("/api/v1/conversations")
+        assert recipient_conversations.status_code == 200
+        assert recipient_conversations.json()[0]["id"] == conversation_id
+        assert recipient_conversations.json()[0]["latest_message"] == "Hello there!"
+        assert recipient_conversations.json()[0]["unread_count"] == 1
+
+
+def test_receipts_are_authorized_monotonic_and_private_until_acceptance(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    _, user_b, user_c, conversation_id = asyncio.run(create_direct(factory))
+    path = f"/api/v1/conversations/{conversation_id}"
+    message = client_a.post(
+        f"{path}/messages",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        json={"client_message_id": str(uuid4()), "content": "Request message"},
+    ).json()
+    client_b = TestClient(app, raise_server_exceptions=False)
+    auth_b = login(client_b, factory, PHONE_B)
+    headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+    assert client_b.get("/api/v1/conversations").json()[0]["unread_count"] == 1
+    receipt_path = f"{path}/receipts"
+    assert (
+        client_b.post(
+            receipt_path,
+            headers={"Origin": ORIGIN},
+            json={"status": "delivered", "message_ids": [message["id"]]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client_b.post(
+            receipt_path,
+            headers={**headers_b, "Origin": "https://bad.example"},
+            json={"status": "delivered", "message_ids": [message["id"]]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client_b.post(
+            receipt_path,
+            headers=headers_b,
+            json={"status": "delivered", "message_ids": [message["id"], message["id"]]},
+        ).status_code
+        == 422
+    )
+    delivered = client_b.post(
+        receipt_path,
+        headers=headers_b,
+        json={"status": "delivered", "message_ids": [message["id"]]},
+    )
+    assert delivered.status_code == 200
+    delivered_at = delivered.json()["receipts"][0]["delivered_at"]
+    assert delivered_at is not None
+    assert (
+        client_a.get(f"{path}/messages").json()["messages"][0]["status"] == "delivered"
+    )
+    assert (
+        client_b.post(
+            receipt_path,
+            headers=headers_b,
+            json={"status": "read", "message_ids": [message["id"]]},
+        ).status_code
+        == 403
+    )
+    accepted = client_b.post(f"{path}/request/accept", headers=headers_b)
+    assert accepted.status_code == 200
+    read = client_b.post(
+        receipt_path,
+        headers=headers_b,
+        json={"status": "read", "message_ids": [message["id"]]},
+    )
+    assert read.status_code == 200
+    read_at = read.json()["receipts"][0]["read_at"]
+    assert read_at is not None
+    assert read.json()["receipts"][0]["delivered_at"] == delivered_at
+    assert datetime.fromisoformat(
+        read_at.replace("Z", "+00:00")
+    ) >= datetime.fromisoformat(delivered_at.replace("Z", "+00:00"))
+    cookie = client_b.cookies.get("signal_session")
+
+    def acknowledge(status: str) -> int:
+        with TestClient(app, raise_server_exceptions=False) as concurrent_client:
+            response = concurrent_client.post(
+                receipt_path,
+                headers={
+                    "Origin": ORIGIN,
+                    "X-CSRF-Token": auth_b["csrf_token"],
+                    "Cookie": f"signal_session={cookie}",
+                },
+                json={"status": status, "message_ids": [message["id"]]},
+            )
+            return response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = list(executor.map(acknowledge, ("delivered", "read")))
+    assert statuses == [200, 200]
+    repeated = client_b.post(
+        receipt_path,
+        headers=headers_b,
+        json={"status": "delivered", "message_ids": [message["id"]]},
+    )
+    assert repeated.json()["receipts"][0]["read_at"] == read_at
+    assert client_a.get(f"{path}/messages").json()["messages"][0]["status"] == "read"
+    assert client_a.get("/api/v1/conversations").json()[0]["unread_count"] == 0
+    duplicate_send = client_a.post(
+        f"{path}/messages",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        json={
+            "client_message_id": message["client_message_id"],
+            "content": message["content"],
+        },
+    )
+    assert duplicate_send.status_code == 201
+    assert duplicate_send.json()["status"] == "read"
+    assert (
+        client_a.post(
+            receipt_path,
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+            json={"status": "read", "message_ids": [message["id"]]},
+        ).status_code
+        == 404
+    )
+    client_c = TestClient(app, raise_server_exceptions=False)
+    auth_c = login(client_c, factory, PHONE_C)
+    assert (
+        client_c.post(
+            receipt_path,
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]},
+            json={"status": "read", "message_ids": [message["id"]]},
+        ).status_code
+        == 404
+    )
+    assert user_b != user_c
+    assert client_b.post(f"{path}/request/block", headers=headers_b).status_code == 200
+    assert (
+        client_b.post(
+            receipt_path,
+            headers=headers_b,
+            json={"status": "delivered", "message_ids": [message["id"]]},
+        ).status_code
+        == 403
+    )
+
+
+def test_receipt_updates_broadcast_only_after_persistence(messages_context) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    _, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    path = f"/api/v1/conversations/{conversation_id}"
+    message = client_a.post(
+        f"{path}/messages",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        json={"client_message_id": str(uuid4()), "content": "Receipt event"},
+    ).json()
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        assert (
+            client_b.post(f"{path}/request/accept", headers=headers_b).status_code
+            == 200
+        )
+        ticket = client_a.post(
+            "/api/v1/auth/ws-ticket",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        ).json()["ticket"]
+
+        async def receipt_timestamps() -> tuple[datetime | None, datetime | None]:
+            async with factory() as session:
+                receipt = await session.scalar(
+                    select(MessageReceipt).where(
+                        MessageReceipt.message_id == message["id"]
+                    )
+                )
+                assert receipt is not None
+                return receipt.delivered_at, receipt.read_at
+
+        with client_a.websocket_connect("/ws", headers={"Origin": ORIGIN}) as websocket:
+            websocket.send_json({"type": "auth", "ticket": ticket})
+            assert websocket.receive_json() == {"type": "authenticated"}
+            delivered = client_b.post(
+                f"{path}/receipts",
+                headers=headers_b,
+                json={"status": "delivered", "message_ids": [message["id"]]},
+            )
+            assert delivered.status_code == 200
+            delivered_event = websocket.receive_json()
+            assert delivered_event["type"] == "receipt.updated"
+            assert delivered_event["data"]["delivered_at"] is not None
+            assert asyncio.run(receipt_timestamps())[0] is not None
+            read = client_b.post(
+                f"{path}/receipts",
+                headers=headers_b,
+                json={"status": "read", "message_ids": [message["id"]]},
+            )
+            assert read.status_code == 200
+            read_event = websocket.receive_json()
+            assert read_event["type"] == "receipt.updated"
+            assert read_event["data"]["read_at"] is not None
+            assert asyncio.run(receipt_timestamps())[1] is not None
+        assert user_b != auth_a["user"]["id"]
+
+
+def test_typing_presence_and_multiple_connections_follow_authorized_membership(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    path = f"/api/v1/conversations/{conversation_id}"
+    initial = client_a.post(
+        f"{path}/messages",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        json={"client_message_id": str(uuid4()), "content": "Hello"},
+    )
+    assert initial.status_code == 201
+
+    def issue_ticket(client: TestClient, csrf_token: str) -> str:
+        response = client.post(
+            "/api/v1/auth/ws-ticket",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token},
+        )
+        assert response.status_code == 200
+        return response.json()["ticket"]
+
+    with TestClient(app, raise_server_exceptions=False) as client_b1:
+        auth_b1 = login(client_b1, factory, PHONE_B)
+        acceptance = client_b1.post(
+            f"{path}/request/accept",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_b1["csrf_token"]},
+        )
+        assert acceptance.status_code == 200
+        with client_a.websocket_connect("/ws", headers={"Origin": ORIGIN}) as ws_a:
+            ws_a.send_json(
+                {
+                    "type": "auth",
+                    "ticket": issue_ticket(client_a, auth_a["csrf_token"]),
+                }
+            )
+            assert ws_a.receive_json() == {"type": "authenticated"}
+            ws_a.send_json(
+                {"type": "presence.subscribe", "conversation_id": conversation_id}
+            )
+            assert ws_a.receive_json() == {
+                "type": "presence.updated",
+                "data": {
+                    "user_id": user_b,
+                    "online": False,
+                    "last_seen_at": None,
+                },
+            }
+            with TestClient(app, raise_server_exceptions=False) as client_b2:
+                auth_b2 = login(client_b2, factory, PHONE_B)
+                first_context = client_b1.websocket_connect(
+                    "/ws", headers={"Origin": ORIGIN}
+                )
+                ws_b1 = first_context.__enter__()
+                ws_b1.send_json(
+                    {
+                        "type": "auth",
+                        "ticket": issue_ticket(client_b1, auth_b1["csrf_token"]),
+                    }
+                )
+                assert ws_b1.receive_json() == {"type": "authenticated"}
+                assert ws_a.receive_json() == {
+                    "type": "presence.updated",
+                    "data": {"user_id": user_b, "online": True, "last_seen_at": None},
+                }
+
+                second_context = client_b2.websocket_connect(
+                    "/ws", headers={"Origin": ORIGIN}
+                )
+                ws_b2 = second_context.__enter__()
+                ws_b2.send_json(
+                    {
+                        "type": "auth",
+                        "ticket": issue_ticket(client_b2, auth_b2["csrf_token"]),
+                    }
+                )
+                assert ws_b2.receive_json() == {"type": "authenticated"}
+                first_context.__exit__(None, None, None)
+                ws_b2.send_json({"type": "ping"})
+                assert ws_b2.receive_json() == {"type": "pong"}
+
+                ws_b2.send_json(
+                    {"type": "typing.start", "conversation_id": conversation_id}
+                )
+                typing = ws_a.receive_json()
+                assert typing["type"] == "typing.updated"
+                assert typing["data"]["user_id"] == user_b
+                assert typing["data"]["is_typing"] is True
+                second_context.__exit__(None, None, None)
+                stopped = ws_a.receive_json()
+                assert stopped["type"] == "typing.updated"
+                assert stopped["data"]["is_typing"] is False
+                offline = ws_a.receive_json()
+                assert offline["type"] == "presence.updated"
+                assert offline["data"]["user_id"] == user_b
+                assert offline["data"]["online"] is False
+
+    async def last_seen() -> datetime | None:
+        async with factory() as session:
+            user = await session.get(User, user_b)
+            assert user is not None
+            return user.last_seen_at
+
+    assert asyncio.run(last_seen()) is not None
+    assert user_a != user_b
+
+
+def test_pending_message_request_cannot_broadcast_typing_or_presence(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    _, _, _, conversation_id = asyncio.run(create_direct(factory))
+    first_message = client_a.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+        json={"client_message_id": str(uuid4()), "content": "Request"},
+    )
+    assert first_message.status_code == 201
+    client_b = TestClient(app, raise_server_exceptions=False)
+    auth_b = login(client_b, factory, PHONE_B)
+    ticket_response = client_b.post(
+        "/api/v1/auth/ws-ticket",
+        headers={"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]},
+    )
+    assert ticket_response.status_code == 200
+    with pytest.raises(WebSocketDisconnect) as rejected:
+        with client_b.websocket_connect("/ws", headers={"Origin": ORIGIN}) as websocket:
+            websocket.send_json(
+                {"type": "auth", "ticket": ticket_response.json()["ticket"]}
+            )
+            assert websocket.receive_json() == {"type": "authenticated"}
+            websocket.send_json(
+                {"type": "typing.start", "conversation_id": conversation_id}
+            )
+            websocket.receive_json()
+    assert rejected.value.code == 1008
+
+
+def test_typing_rate_limit_is_per_authenticated_connection() -> None:
+    from app.features.messages.realtime import ActiveConnection, ConnectionManager
+
+    manager = ConnectionManager()
+    connection = ActiveConnection(websocket=None, user_id=1, session_id=uuid4())
+    assert manager.allow_typing_event(connection) is True
+    assert manager.allow_typing_event(connection) is False
+
+
+def test_typing_state_expires_and_broadcasts_stop(monkeypatch) -> None:
+    from app.features.messages import realtime
+
+    class FakeWebSocket:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        async def send_json(self, event: dict) -> None:
+            self.events.append(event)
+
+    async def exercise() -> list[dict]:
+        manager = realtime.ConnectionManager()
+        sender_socket = FakeWebSocket()
+        recipient_socket = FakeWebSocket()
+        sender = realtime.ActiveConnection(sender_socket, 1, uuid4())
+        recipient = realtime.ActiveConnection(recipient_socket, 2, uuid4())
+        assert (await manager.register(sender))[0]
+        assert (await manager.register(recipient))[0]
+        await manager.typing_event(sender, 1, (2,), True)
+        await asyncio.sleep(0.04)
+        return recipient_socket.events
+
+    monkeypatch.setattr(realtime, "TYPING_TTL_SECONDS", 0.01)
+    events = asyncio.run(exercise())
+    assert [event["data"]["is_typing"] for event in events] == [True, False]
 
 
 def test_message_request_accept_persists_and_allows_recipient_reply(
@@ -257,6 +645,8 @@ def test_message_request_accept_persists_and_allows_recipient_reply(
         assert accepted.status_code == 200
         assert accepted.json()["message_request_status"] == "accepted"
         assert accepted.json()["message_request_direction"] == "incoming"
+        accepted_at = accepted.json()["message_request_accepted_at"]
+        assert accepted_at is not None
 
         reply = client_b.post(
             message_path,
@@ -266,9 +656,10 @@ def test_message_request_accept_persists_and_allows_recipient_reply(
         assert reply.status_code == 201
         refreshed = client_b.get(path)
         assert refreshed.json()["message_request_status"] == "accepted"
+        assert refreshed.json()["message_request_accepted_at"] == accepted_at
         assert refreshed.json()["participants"]
 
-    async def persisted() -> tuple[str | None, int | None, int]:
+    async def persisted() -> tuple[str | None, int | None, datetime | None, int]:
         async with factory() as session:
             conversation = await session.get(Conversation, conversation_id)
             count = await session.scalar(select(func.count()).select_from(Message))
@@ -276,12 +667,14 @@ def test_message_request_accept_persists_and_allows_recipient_reply(
             return (
                 conversation.message_request_status,
                 conversation.message_requester_id,
+                conversation.message_request_accepted_at,
                 count or 0,
             )
 
-    state, requester_id, message_count = asyncio.run(persisted())
+    state, requester_id, accepted_at, message_count = asyncio.run(persisted())
     assert state == "accepted"
     assert requester_id == user_a
+    assert accepted_at is not None
     assert message_count == 2
     assert user_a != user_b
 
@@ -297,16 +690,34 @@ def test_message_request_block_persists_and_rejects_future_messages(
         path = f"/api/v1/conversations/{conversation_id}"
         headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
         headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
-        first = client_a.post(
-            f"{path}/messages",
-            headers=headers_a,
-            json={"client_message_id": str(uuid4()), "content": "Request"},
+        ticket_response = client_b.post(
+            "/api/v1/auth/ws-ticket",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]},
         )
-        assert first.status_code == 201
-        blocked = client_b.post(f"{path}/request/block", headers=headers_b)
-        assert blocked.status_code == 200
-        assert blocked.json()["message_request_status"] == "blocked"
-        assert blocked.json()["message_request_blocked_by_me"] is True
+        assert ticket_response.status_code == 200
+        with client_b.websocket_connect("/ws", headers={"Origin": ORIGIN}) as websocket:
+            websocket.send_json(
+                {"type": "auth", "ticket": ticket_response.json()["ticket"]}
+            )
+            assert websocket.receive_json() == {"type": "authenticated"}
+            first = client_a.post(
+                f"{path}/messages",
+                headers=headers_a,
+                json={"client_message_id": str(uuid4()), "content": "Request"},
+            )
+            assert first.status_code == 201
+            message_event = websocket.receive_json()
+            assert message_event["type"] == "message.created"
+            assert message_event["data"]["id"] == first.json()["id"]
+            blocked = client_b.post(f"{path}/request/block", headers=headers_b)
+            assert blocked.status_code == 200
+            assert blocked.json()["message_request_status"] == "blocked"
+            assert blocked.json()["message_request_blocked_by_me"] is True
+            request_event = websocket.receive_json()
+            assert request_event == {
+                "type": "conversation.updated",
+                "data": {"conversation_id": conversation_id},
+            }
         rejected = client_a.post(
             f"{path}/messages",
             headers=headers_a,
@@ -331,6 +742,169 @@ def test_message_request_block_persists_and_rejects_future_messages(
     assert state == "blocked"
     assert blocked_by_id == user_b
     assert message_count == 1
+    assert user_a != user_b
+
+
+def test_saved_recipient_contact_skips_pending_request(messages_context) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+
+    async def save_sender_as_contact() -> None:
+        async with factory() as session:
+            session.add(Contact(owner_id=user_b, contact_id=user_a))
+            await session.commit()
+
+    asyncio.run(save_sender_as_contact())
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        response = client_a.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+            json={"client_message_id": str(uuid4()), "content": "Hello, contact."},
+        )
+        assert response.status_code == 201
+        conversation = client_b.get(f"/api/v1/conversations/{conversation_id}")
+        assert conversation.status_code == 200
+        assert conversation.json()["message_request_status"] == "accepted"
+        assert conversation.json()["message_request_accepted_at"] is None
+        reply = client_b.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]},
+            json={"client_message_id": str(uuid4()), "content": "Hi."},
+        )
+        assert reply.status_code == 201
+
+
+def test_concurrent_accept_and_reply_preserve_authorization(messages_context) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    _, _, _, conversation_id = asyncio.run(create_direct(factory))
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        initial = client_a.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+            json={"client_message_id": str(uuid4()), "content": "Please accept."},
+        )
+        assert initial.status_code == 201
+        cookie_b = client_b.cookies.get("signal_session")
+        barrier = Barrier(2)
+
+        def accept() -> int:
+            with TestClient(app, raise_server_exceptions=False) as worker:
+                barrier.wait(timeout=5)
+                return worker.post(
+                    f"/api/v1/conversations/{conversation_id}/request/accept",
+                    headers={
+                        "Origin": ORIGIN,
+                        "X-CSRF-Token": auth_b["csrf_token"],
+                        "Cookie": f"signal_session={cookie_b}",
+                    },
+                ).status_code
+
+        def reply() -> int:
+            with TestClient(app, raise_server_exceptions=False) as worker:
+                barrier.wait(timeout=5)
+                return worker.post(
+                    f"/api/v1/conversations/{conversation_id}/messages",
+                    headers={
+                        "Origin": ORIGIN,
+                        "X-CSRF-Token": auth_b["csrf_token"],
+                        "Cookie": f"signal_session={cookie_b}",
+                    },
+                    json={"client_message_id": str(uuid4()), "content": "Reply."},
+                ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            accept_future = executor.submit(accept)
+            reply_future = executor.submit(reply)
+            accept_status = accept_future.result()
+            reply_status = reply_future.result()
+        assert accept_status == 200
+        assert reply_status in {201, 403}
+
+    async def persisted() -> tuple[str | None, datetime | None, int]:
+        async with factory() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            count = await session.scalar(select(func.count()).select_from(Message))
+            assert conversation is not None
+            return (
+                conversation.message_request_status,
+                conversation.message_request_accepted_at,
+                count or 0,
+            )
+
+    state, accepted_at, message_count = asyncio.run(persisted())
+    assert state == "accepted"
+    assert accepted_at is not None
+    assert message_count == (2 if reply_status == 201 else 1)
+
+
+def test_concurrent_block_and_message_leave_blocked(messages_context) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        initial = client_a.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]},
+            json={"client_message_id": str(uuid4()), "content": "Initial request."},
+        )
+        assert initial.status_code == 201
+        cookie_a = client_a.cookies.get("signal_session")
+        cookie_b = client_b.cookies.get("signal_session")
+        barrier = Barrier(2)
+
+        def block() -> int:
+            with TestClient(app, raise_server_exceptions=False) as worker:
+                barrier.wait(timeout=5)
+                return worker.post(
+                    f"/api/v1/conversations/{conversation_id}/request/block",
+                    headers={
+                        "Origin": ORIGIN,
+                        "X-CSRF-Token": auth_b["csrf_token"],
+                        "Cookie": f"signal_session={cookie_b}",
+                    },
+                ).status_code
+
+        def follow_up() -> int:
+            with TestClient(app, raise_server_exceptions=False) as worker:
+                barrier.wait(timeout=5)
+                return worker.post(
+                    f"/api/v1/conversations/{conversation_id}/messages",
+                    headers={
+                        "Origin": ORIGIN,
+                        "X-CSRF-Token": auth_a["csrf_token"],
+                        "Cookie": f"signal_session={cookie_a}",
+                    },
+                    json={"client_message_id": str(uuid4()), "content": "Follow-up."},
+                ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            block_future = executor.submit(block)
+            message_future = executor.submit(follow_up)
+            block_status = block_future.result()
+            message_status = message_future.result()
+        assert block_status == 200
+        assert message_status in {201, 403}
+
+    async def persisted() -> tuple[str | None, int | None, int]:
+        async with factory() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            count = await session.scalar(select(func.count()).select_from(Message))
+            assert conversation is not None
+            return (
+                conversation.message_request_status,
+                conversation.message_request_blocked_by_id,
+                count or 0,
+            )
+
+    state, blocked_by_id, message_count = asyncio.run(persisted())
+    assert state == "blocked"
+    assert blocked_by_id == user_b
+    assert message_count == (2 if message_status == 201 else 1)
     assert user_a != user_b
 
 
@@ -362,16 +936,23 @@ def test_receipt_failure_rolls_back_message_and_activity(messages_context) -> No
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
 
-    async def inspect() -> tuple[int, datetime]:
+    async def inspect() -> tuple[int, datetime, str | None, int | None]:
         async with factory() as session:
             count = await session.scalar(select(func.count()).select_from(Message))
             conversation = await session.get(Conversation, conversation_id)
             assert conversation is not None
-            return count or 0, conversation.updated_at
+            return (
+                count or 0,
+                conversation.updated_at,
+                conversation.message_request_status,
+                conversation.message_requester_id,
+            )
 
-    count, activity = asyncio.run(inspect())
+    count, activity, request_status, requester_id = asyncio.run(inspect())
     assert count == 0
     assert activity == before_activity
+    assert request_status is None
+    assert requester_id is None
 
 
 def test_message_csrf_membership_validation_and_cursor_paging(messages_context) -> None:
@@ -415,7 +996,9 @@ def test_message_csrf_membership_validation_and_cursor_paging(messages_context) 
         headers=headers,
         json={"client_message_id": str(uuid4()), "content": "not supported"},
     )
-    assert group_post.status_code == 404
+    assert group_post.status_code == 201
+    assert group_post.json()["content"] == "not supported"
+    assert client.get(f"/api/v1/conversations/{group_id}/messages").status_code == 200
     assert (
         client.post(
             path,
@@ -474,6 +1057,205 @@ def test_message_csrf_membership_validation_and_cursor_paging(messages_context) 
                 path,
                 headers={"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]},
                 json={"client_message_id": str(uuid4()), "content": "no"},
+            ).status_code
+            == 404
+        )
+
+
+def test_group_history_receipts_and_unread_respect_membership_time(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a_id = auth_a["user"]["id"]
+
+    async def prepare() -> tuple[int, int, int, int]:
+        async with factory() as session:
+            users = [
+                await session.scalar(select(User).where(User.phone_number == phone))
+                for phone in (PHONE_B, PHONE_C, "+12025550106")
+            ]
+            for index, user in enumerate(users):
+                if user is None:
+                    user = User(
+                        phone_number=(PHONE_B, PHONE_C, "+12025550106")[index],
+                        display_name=("Bea", "Cal", "Drew")[index],
+                    )
+                    session.add(user)
+                    users[index] = user
+            await session.flush()
+            session.add_all(
+                Contact(owner_id=user_a_id, contact_id=user.id) for user in users
+            )
+            await session.commit()
+            return users[0].id, users[1].id, users[2].id, user_a_id
+
+    user_b_id, user_c_id, user_d_id, _ = asyncio.run(prepare())
+    headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+    group_response = client_a.post(
+        "/api/v1/conversations/groups",
+        headers=headers_a,
+        json={"name": "Messages", "member_ids": [user_b_id]},
+    )
+    assert group_response.status_code == 201
+    conversation_id = group_response.json()["id"]
+    first = client_a.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=headers_a,
+        json={"client_message_id": str(uuid4()), "content": "Before Cal joined"},
+    )
+    assert first.status_code == 201
+    first_id = first.json()["id"]
+    added = client_a.post(
+        f"/api/v1/conversations/{conversation_id}/members",
+        headers=headers_a,
+        json={"member_ids": [user_c_id]},
+    )
+    assert added.status_code == 200
+
+    with TestClient(app, raise_server_exceptions=False) as client_c:
+        auth_c = login(client_c, factory, PHONE_C)
+        page_c = client_c.get(f"/api/v1/conversations/{conversation_id}/messages")
+        assert page_c.status_code == 200
+        assert page_c.json()["messages"] == []
+        conversation_c = client_c.get(f"/api/v1/conversations/{conversation_id}")
+        assert conversation_c.json()["unread_count"] == 0
+        headers_c = {"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]}
+
+        second = client_a.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            headers=headers_a,
+            json={"client_message_id": str(uuid4()), "content": "After Cal joined"},
+        )
+        assert second.status_code == 201
+        second_id = second.json()["id"]
+        assert (
+            client_c.get(f"/api/v1/conversations/{conversation_id}/messages").json()[
+                "messages"
+            ][0]["id"]
+            == second_id
+        )
+        assert (
+            client_c.post(
+                f"/api/v1/conversations/{conversation_id}/receipts",
+                headers=headers_c,
+                json={"status": "read", "message_ids": [second_id]},
+            ).status_code
+            == 200
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        unread_b = client_b.get(f"/api/v1/conversations/{conversation_id}")
+        assert unread_b.json()["unread_count"] == 2
+        assert (
+            client_b.post(
+                f"/api/v1/conversations/{conversation_id}/receipts",
+                headers=headers_b,
+                json={"status": "read", "message_ids": [first_id, second_id]},
+            ).status_code
+            == 200
+        )
+
+    messages_a = client_a.get(
+        f"/api/v1/conversations/{conversation_id}/messages"
+    ).json()["messages"]
+    outgoing_second = next(
+        message for message in messages_a if message["id"] == second_id
+    )
+    assert outgoing_second["status"] == "read"
+    assert (
+        client_a.get(f"/api/v1/conversations/{conversation_id}").json()["unread_count"]
+        == 0
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client_d:
+        login(client_d, factory, "+12025550106")
+        assert (
+            client_d.get(
+                f"/api/v1/conversations/{conversation_id}/messages"
+            ).status_code
+            == 404
+        )
+
+
+def test_group_websocket_message_typing_and_removed_member_access(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+
+    async def create_contact() -> int:
+        async with factory() as session:
+            user = User(phone_number=PHONE_B, display_name="Bea")
+            session.add(user)
+            await session.flush()
+            session.add(Contact(owner_id=auth_a["user"]["id"], contact_id=user.id))
+            await session.commit()
+            return user.id
+
+    user_b_id = asyncio.run(create_contact())
+    headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+    group = client_a.post(
+        "/api/v1/conversations/groups",
+        headers=headers_a,
+        json={"name": "Live group", "member_ids": [user_b_id]},
+    ).json()
+    conversation_id = group["id"]
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        ticket_a = client_a.post("/api/v1/auth/ws-ticket", headers=headers_a).json()[
+            "ticket"
+        ]
+        ticket_b = client_b.post("/api/v1/auth/ws-ticket", headers=headers_b).json()[
+            "ticket"
+        ]
+        with client_a.websocket_connect("/ws", headers={"Origin": ORIGIN}) as socket_a:
+            socket_a.send_json({"type": "auth", "ticket": ticket_a})
+            assert socket_a.receive_json() == {"type": "authenticated"}
+            with client_b.websocket_connect(
+                "/ws", headers={"Origin": ORIGIN}
+            ) as socket_b:
+                socket_b.send_json({"type": "auth", "ticket": ticket_b})
+                assert socket_b.receive_json() == {"type": "authenticated"}
+                socket_a.send_json(
+                    {"type": "typing.start", "conversation_id": conversation_id}
+                )
+                typing = socket_b.receive_json()
+                assert typing["type"] == "typing.updated"
+                assert typing["data"]["user_id"] == auth_a["user"]["id"]
+                sent = client_a.post(
+                    f"/api/v1/conversations/{conversation_id}/messages",
+                    headers=headers_a,
+                    json={"client_message_id": str(uuid4()), "content": "Live"},
+                )
+                assert sent.status_code == 201
+                delivered = socket_b.receive_json()
+                assert delivered["type"] == "message.created"
+                assert delivered["data"]["id"] == sent.json()["id"]
+                removed = client_a.delete(
+                    f"/api/v1/conversations/{conversation_id}/members/{user_b_id}",
+                    headers=headers_a,
+                )
+                assert removed.status_code == 200
+                stopped = socket_b.receive_json()
+                assert stopped["type"] == "typing.updated"
+                assert stopped["data"]["is_typing"] is False
+                assert socket_b.receive_json() == {
+                    "type": "conversation.updated",
+                    "data": {"conversation_id": conversation_id},
+                }
+                socket_b.send_json(
+                    {"type": "typing.start", "conversation_id": conversation_id}
+                )
+                with pytest.raises(WebSocketDisconnect) as rejected:
+                    socket_b.receive_json()
+                assert rejected.value.code == 1008
+        assert (
+            client_b.get(
+                f"/api/v1/conversations/{conversation_id}/messages"
             ).status_code
             == 404
         )
@@ -554,6 +1336,17 @@ def test_websocket_ticket_auth_replay_and_participant_broadcast(
         assert event["data"]["id"] == response.json()["id"]
         assert event["data"]["sender_id"] == user_a
         assert event["data"]["conversation_id"] == conversation_id
+        acceptance = client_b.post(
+            f"/api/v1/conversations/{conversation_id}/request/accept",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]},
+        )
+        assert acceptance.status_code == 200
+        assert acceptance.json()["message_request_accepted_at"] is not None
+        state_event = websocket.receive_json()
+        assert state_event == {
+            "type": "conversation.updated",
+            "data": {"conversation_id": conversation_id},
+        }
 
         async def revoke_user_session() -> None:
             async with factory() as session:

@@ -13,9 +13,17 @@ from app.features.messages.realtime import (
     connection_manager,
     serve_authenticated_connection,
 )
-from app.features.messages.schemas import MessageCreate, MessagePage, MessageResponse
+from app.features.messages.schemas import (
+    MessageCreate,
+    MessagePage,
+    MessageResponse,
+    ReceiptAcknowledge,
+    ReceiptAcknowledgeResponse,
+)
 from app.features.messages.service import (
     MessageOperationError,
+    acknowledge_receipts,
+    current_group_member_ids,
     get_message_page,
     submit_message,
 )
@@ -60,6 +68,42 @@ async def get_messages(
 
 
 @router.post(
+    "/{conversation_id}/receipts",
+    response_model=ReceiptAcknowledgeResponse,
+)
+async def post_receipts(
+    conversation_id: int,
+    payload: ReceiptAcknowledge,
+    response: Response,
+    auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ReceiptAcknowledgeResponse:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        submission = await acknowledge_receipts(
+            session,
+            auth,
+            conversation_id,
+            status=payload.status,
+            message_ids=payload.message_ids,
+        )
+    except MessageOperationError as error:
+        raise HTTPException(
+            status_code=error.status_code, detail=error.detail
+        ) from error
+
+    participant_ids = submission.participant_ids
+    if submission.is_group:
+        participant_ids = await current_group_member_ids(session, conversation_id) or ()
+    for receipt in submission.changed_receipts:
+        await connection_manager.broadcast(
+            participant_ids,
+            {"type": "receipt.updated", "data": receipt.model_dump(mode="json")},
+        )
+    return ReceiptAcknowledgeResponse(receipts=list(submission.receipts))
+
+
+@router.post(
     "/{conversation_id}/messages",
     response_model=MessageResponse,
     status_code=201,
@@ -90,8 +134,16 @@ async def post_message(
         ) from error
 
     message = submission.message
+    participant_ids = submission.participant_ids
+    if submission.is_group:
+        participant_ids = (
+            await current_group_member_ids(
+                session, conversation_id, as_of=message.created_at
+            )
+            or ()
+        )
     await connection_manager.broadcast(
-        submission.participant_ids,
+        participant_ids,
         {"type": "message.created", "data": message.model_dump(mode="json")},
     )
     return message

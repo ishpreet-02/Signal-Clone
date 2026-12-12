@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
@@ -28,6 +29,7 @@ class MessageResponse(BaseModel):
     created_at: datetime
     sender_name: str
     sender_avatar_url: str | None
+    status: Literal["sent", "delivered", "read"] = "sent"
 
     @field_serializer("created_at")
     def serialize_created_at(self, value: datetime) -> str:
@@ -42,3 +44,40 @@ class MessagePage(BaseModel):
     has_more: bool
     next_before_id: int | None
     next_after_id: int | None
+
+
+class ReceiptAcknowledge(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["delivered", "read"]
+    message_ids: list[int] = Field(min_length=1, max_length=100)
+
+    @field_validator("message_ids")
+    @classmethod
+    def require_unique_positive_ids(cls, value: list[int]) -> list[int]:
+        if any(message_id <= 0 for message_id in value) or len(set(value)) != len(
+            value
+        ):
+            raise ValueError("Message identifiers must be unique positive integers.")
+        return value
+
+
+class ReceiptUpdate(BaseModel):
+    conversation_id: int
+    message_id: int
+    user_id: int
+    delivered_at: datetime | None
+    read_at: datetime | None
+
+    @field_serializer("delivered_at", "read_at")
+    def serialize_utc(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        aware = (
+            value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        )
+        return aware.isoformat().replace("+00:00", "Z")
+
+
+class ReceiptAcknowledgeResponse(BaseModel):
+    receipts: list[ReceiptUpdate]

@@ -1,16 +1,17 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import utc_now
 from app.features.auth.dependencies import AuthenticationContext
 from app.features.auth.models import Session
+from app.features.contacts.models import Contact
 from app.features.conversations.models import Conversation, ConversationMember
 from app.features.messages.models import Message, MessageReceipt
-from app.features.messages.schemas import MessagePage, MessageResponse
+from app.features.messages.schemas import MessagePage, MessageResponse, ReceiptUpdate
 from app.features.users.models import User
 
 
@@ -25,19 +26,45 @@ class MessageOperationError(Exception):
 class MessageSubmission:
     message: MessageResponse
     participant_ids: tuple[int, ...]
+    is_group: bool = False
+
+
+@dataclass(frozen=True)
+class ReceiptSubmission:
+    receipts: tuple[ReceiptUpdate, ...]
+    changed_receipts: tuple[ReceiptUpdate, ...]
+    participant_ids: tuple[int, ...]
+    is_group: bool = False
+
+
+async def current_group_member_ids(
+    session: AsyncSession, conversation_id: int, *, as_of=None
+) -> tuple[int, ...] | None:
+    conversation = await session.get(Conversation, conversation_id)
+    if conversation is None or conversation.type != "group":
+        return None
+    query = select(ConversationMember.user_id).where(
+        ConversationMember.conversation_id == conversation_id,
+        ConversationMember.left_at.is_(None),
+    )
+    if as_of is not None:
+        query = query.where(ConversationMember.joined_at <= as_of)
+    return tuple(await session.scalars(query))
 
 
 async def _begin_write(session: AsyncSession, auth: AuthenticationContext) -> None:
+    session_id = auth.session.id
+    user_id = auth.user.id
     await session.commit()
     await session.execute(text("BEGIN IMMEDIATE"))
     current = await session.scalar(
         select(Session)
-        .where(Session.id == auth.session.id)
+        .where(Session.id == session_id)
         .execution_options(populate_existing=True)
     )
     if (
         current is None
-        or current.user_id != auth.user.id
+        or current.user_id != user_id
         or current.revoked_at is not None
         or current.expires_at <= utc_now()
     ):
@@ -45,7 +72,9 @@ async def _begin_write(session: AsyncSession, auth: AuthenticationContext) -> No
         raise MessageOperationError(401, "Unauthorized.")
 
 
-def _to_response(message: Message, sender: User) -> MessageResponse:
+def _to_response(
+    message: Message, sender: User, status: str = "sent"
+) -> MessageResponse:
     return MessageResponse(
         id=message.id,
         conversation_id=message.conversation_id,
@@ -55,7 +84,47 @@ def _to_response(message: Message, sender: User) -> MessageResponse:
         created_at=message.created_at,
         sender_name=sender.display_name or sender.phone_number,
         sender_avatar_url=sender.avatar_url,
+        status=status,
     )
+
+
+async def _page_responses(
+    session: AsyncSession,
+    user_id: int,
+    rows: list[tuple[Message, User]],
+    *,
+    hide_read: bool = False,
+) -> list[MessageResponse]:
+    outgoing_ids = [message.id for message, _ in rows if message.sender_id == user_id]
+    receipt_counts: dict[int, tuple[int, int, int]] = {}
+    if outgoing_ids:
+        counts = (
+            await session.execute(
+                select(
+                    MessageReceipt.message_id,
+                    func.count(MessageReceipt.id),
+                    func.count(MessageReceipt.delivered_at),
+                    func.count(MessageReceipt.read_at),
+                )
+                .where(MessageReceipt.message_id.in_(outgoing_ids))
+                .group_by(MessageReceipt.message_id)
+            )
+        ).all()
+        receipt_counts = {
+            message_id: (total, delivered, read)
+            for message_id, total, delivered, read in counts
+        }
+    responses = []
+    for message, sender in rows:
+        status = "sent"
+        if message.sender_id == user_id:
+            total, delivered, read = receipt_counts.get(message.id, (0, 0, 0))
+            if total > 0 and read == total and not hide_read:
+                status = "read"
+            elif total > 0 and delivered == total:
+                status = "delivered"
+        responses.append(_to_response(message, sender, status))
+    return responses
 
 
 async def submit_message(
@@ -72,6 +141,7 @@ async def submit_message(
     if len(content) > 10000:
         raise MessageOperationError(422, "Message content is too long.")
 
+    user_id = auth.user.id
     await _begin_write(session, auth)
     try:
         conversation = await session.scalar(
@@ -82,8 +152,7 @@ async def submit_message(
             )
             .where(
                 Conversation.id == conversation_id,
-                Conversation.type == "direct",
-                ConversationMember.user_id == auth.user.id,
+                ConversationMember.user_id == user_id,
                 ConversationMember.left_at.is_(None),
             )
         )
@@ -96,12 +165,16 @@ async def submit_message(
                 raise MessageOperationError(404, "Conversation not found.")
             raise MessageOperationError(404, "Conversation not found.")
 
-        if conversation.message_request_status == "blocked":
+        if (
+            conversation.type == "direct"
+            and conversation.message_request_status == "blocked"
+        ):
             await session.rollback()
             raise MessageOperationError(403, "This conversation is blocked.")
         if (
-            conversation.message_request_status == "pending"
-            and conversation.message_requester_id != auth.user.id
+            conversation.type == "direct"
+            and conversation.message_request_status == "pending"
+            and conversation.message_requester_id != user_id
         ):
             await session.rollback()
             raise MessageOperationError(
@@ -110,7 +183,7 @@ async def submit_message(
 
         existing = await session.scalar(
             select(Message).where(
-                Message.sender_id == auth.user.id,
+                Message.sender_id == user_id,
                 Message.client_message_id == client_message_id,
             )
         )
@@ -125,7 +198,18 @@ async def submit_message(
                     "This message identifier was already used for different content.",
                 )
             sender = auth.user
-            response = _to_response(existing, sender)
+            response = (
+                await _page_responses(
+                    session,
+                    user_id,
+                    [(existing, sender)],
+                    hide_read=(
+                        conversation.type == "direct"
+                        and conversation.message_request_status == "pending"
+                        and conversation.message_requester_id == user_id
+                    ),
+                )
+            )[0]
             participants = tuple(
                 await session.scalars(
                     select(ConversationMember.user_id).where(
@@ -135,12 +219,14 @@ async def submit_message(
                 )
             )
             await session.commit()
-            return MessageSubmission(response, participants)
+            return MessageSubmission(
+                response, participants, conversation.type == "group"
+            )
 
         now = utc_now()
         message = Message(
             conversation_id=conversation_id,
-            sender_id=auth.user.id,
+            sender_id=user_id,
             client_message_id=client_message_id,
             content=content,
             created_at=now,
@@ -149,32 +235,50 @@ async def submit_message(
         await session.flush()
 
         recipient_ids = tuple(
-            user_id
-            for user_id in await session.scalars(
+            member_user_id
+            for member_user_id in await session.scalars(
                 select(ConversationMember.user_id).where(
                     ConversationMember.conversation_id == conversation_id,
                     ConversationMember.left_at.is_(None),
                 )
             )
-            if user_id != auth.user.id
+            if member_user_id != user_id
         )
         session.add_all(
-            MessageReceipt(message_id=message.id, user_id=user_id)
-            for user_id in recipient_ids
+            MessageReceipt(message_id=message.id, user_id=member_user_id)
+            for member_user_id in recipient_ids
         )
-        if conversation.message_request_status is None:
-            conversation.message_request_status = "pending"
-            conversation.message_requester_id = auth.user.id
+        if (
+            conversation.type == "direct"
+            and conversation.message_request_status is None
+        ):
+            recipient_id = recipient_ids[0] if recipient_ids else None
+            recipient_saved_sender = (
+                await session.scalar(
+                    select(Contact.id).where(
+                        Contact.owner_id == recipient_id,
+                        Contact.contact_id == user_id,
+                    )
+                )
+                if recipient_id is not None
+                else None
+            )
+            conversation.message_request_status = (
+                "accepted" if recipient_saved_sender is not None else "pending"
+            )
+            conversation.message_requester_id = user_id
         conversation.updated_at = now
         await session.flush()
         response = _to_response(message, auth.user)
         await session.commit()
-        return MessageSubmission(response, (auth.user.id, *recipient_ids))
+        return MessageSubmission(
+            response, (user_id, *recipient_ids), conversation.type == "group"
+        )
     except IntegrityError as exc:
         await session.rollback()
         existing = await session.scalar(
             select(Message).where(
-                Message.sender_id == auth.user.id,
+                Message.sender_id == user_id,
                 Message.client_message_id == client_message_id,
             )
         )
@@ -183,6 +287,16 @@ async def submit_message(
             and existing.conversation_id == conversation_id
             and existing.content == content
         ):
+            sender = await session.get(User, user_id)
+            if sender is None:
+                raise MessageOperationError(401, "Unauthorized.") from exc
+            conversation = await session.get(Conversation, conversation_id)
+            hide_read = bool(
+                conversation is not None
+                and conversation.type == "direct"
+                and conversation.message_request_status == "pending"
+                and conversation.message_requester_id == user_id
+            )
             participant_ids = tuple(
                 await session.scalars(
                     select(ConversationMember.user_id).where(
@@ -191,7 +305,19 @@ async def submit_message(
                     )
                 )
             )
-            return MessageSubmission(_to_response(existing, auth.user), participant_ids)
+            response = (
+                await _page_responses(
+                    session,
+                    user_id,
+                    [(existing, sender)],
+                    hide_read=hide_read,
+                )
+            )[0]
+            return MessageSubmission(
+                response,
+                participant_ids,
+                bool(conversation is not None and conversation.type == "group"),
+            )
         if existing is not None:
             raise MessageOperationError(
                 409, "This message identifier was already used for different content."
@@ -214,21 +340,35 @@ async def get_message_page(
     if before_id is not None and after_id is not None:
         raise MessageOperationError(422, "Use either before_id or after_id.")
 
-    member = await session.scalar(
-        select(ConversationMember.id).where(
+    membership = await session.execute(
+        select(Conversation, ConversationMember)
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Conversation.id,
+        )
+        .where(
             ConversationMember.conversation_id == conversation_id,
             ConversationMember.user_id == user_id,
             ConversationMember.left_at.is_(None),
         )
     )
-    if member is None:
+    member_row = membership.one_or_none()
+    conversation, member = member_row if member_row is not None else (None, None)
+    if conversation is None:
         raise MessageOperationError(404, "Conversation not found.")
+    hide_read = (
+        conversation.type == "direct"
+        and conversation.message_request_status == "pending"
+        and conversation.message_requester_id == user_id
+    )
 
     query = (
         select(Message, User)
         .join(User, User.id == Message.sender_id)
         .where(Message.conversation_id == conversation_id)
     )
+    if conversation.type == "group":
+        query = query.where(Message.created_at >= member.joined_at)
     if before_id is not None:
         rows = (
             await session.execute(
@@ -240,7 +380,9 @@ async def get_message_page(
         has_more = len(rows) > limit
         selected = list(reversed(rows[:limit]))
         return MessagePage(
-            messages=[_to_response(message, sender) for message, sender in selected],
+            messages=await _page_responses(
+                session, user_id, selected, hide_read=hide_read
+            ),
             has_more=has_more,
             next_before_id=selected[0][0].id if has_more and selected else None,
             next_after_id=None,
@@ -257,7 +399,9 @@ async def get_message_page(
         selected = rows[:limit]
         has_more = len(rows) > limit
         return MessagePage(
-            messages=[_to_response(message, sender) for message, sender in selected],
+            messages=await _page_responses(
+                session, user_id, selected, hide_read=hide_read
+            ),
             has_more=has_more,
             next_before_id=None,
             next_after_id=selected[-1][0].id if selected and has_more else None,
@@ -269,8 +413,107 @@ async def get_message_page(
     has_more = len(rows) > limit
     selected = list(reversed(rows[:limit]))
     return MessagePage(
-        messages=[_to_response(message, sender) for message, sender in selected],
+        messages=await _page_responses(session, user_id, selected, hide_read=hide_read),
         has_more=has_more,
         next_before_id=selected[0][0].id if has_more and selected else None,
         next_after_id=None,
     )
+
+
+async def acknowledge_receipts(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    *,
+    status: str,
+    message_ids: list[int],
+) -> ReceiptSubmission:
+    await _begin_write(session, auth)
+    try:
+        conversation = await session.scalar(
+            select(Conversation)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.id == conversation_id,
+                ConversationMember.user_id == auth.user.id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        if conversation is None:
+            raise MessageOperationError(404, "Conversation not found.")
+        if (
+            conversation.type == "direct"
+            and conversation.message_request_status == "blocked"
+        ):
+            raise MessageOperationError(403, "This conversation is blocked.")
+        if (
+            status == "read"
+            and conversation.type == "direct"
+            and conversation.message_request_status == "pending"
+            and conversation.message_requester_id != auth.user.id
+        ):
+            raise MessageOperationError(
+                403, "Accept this message request before marking messages read."
+            )
+
+        rows = (
+            await session.execute(
+                select(Message, MessageReceipt)
+                .join(MessageReceipt, MessageReceipt.message_id == Message.id)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.id.in_(message_ids),
+                    Message.sender_id != auth.user.id,
+                    MessageReceipt.user_id == auth.user.id,
+                )
+            )
+        ).all()
+        if len(rows) != len(message_ids):
+            raise MessageOperationError(404, "Receipt messages not found.")
+
+        now = utc_now()
+        updates: list[ReceiptUpdate] = []
+        changed: list[ReceiptUpdate] = []
+        for message, receipt in rows:
+            modified = False
+            if receipt.delivered_at is None:
+                receipt.delivered_at = receipt.read_at or now
+                modified = True
+            if status == "read" and receipt.read_at is None:
+                receipt.read_at = max(receipt.delivered_at or now, now)
+                modified = True
+            update = ReceiptUpdate(
+                conversation_id=conversation_id,
+                message_id=message.id,
+                user_id=auth.user.id,
+                delivered_at=receipt.delivered_at,
+                read_at=receipt.read_at,
+            )
+            updates.append(update)
+            if modified:
+                changed.append(update)
+
+        participant_ids = tuple(
+            await session.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+        )
+        await session.commit()
+        return ReceiptSubmission(
+            tuple(updates),
+            tuple(changed),
+            participant_ids,
+            conversation.type == "group",
+        )
+    except MessageOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
