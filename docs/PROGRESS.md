@@ -84,6 +84,44 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
+**Phase 2B.2 — Phone-number authentication: implemented; OTP screen pending.**
+
+- Country selector refinement: replaced the separate search field and select
+  with an accessible searchable dropdown backed by `libphonenumber-js`
+  (245 supported countries/territories) and locally bundled `flag-icons` SVGs.
+  India remains the default; shared codes retain distinct country identifiers.
+  Changed `frontend/src/app/login/countries.ts`, `country-selector.tsx`,
+  `phone-form.tsx`, `page.tsx`, `login.css`, `frontend/package.json`,
+  `frontend/package-lock.json`, and this record.
+- Actual checks: lint, TypeScript, and production build passed. Browser checks
+  verified country-name and +1 code searches, Canada keyboard selection,
+  shared-code results, Escape and outside-click closing, rendered flag assets,
+  and a successful live OTP request. Individual flags and all keyboard paths
+  were not manually tested. npm install reported existing ESLint peer-version
+  conflicts but completed; npm reported zero vulnerabilities.
+- The next proposed phase remains OTP verification when instructed; `/verify`
+  is not implemented.
+- Added `frontend/src/app/login/page.tsx`, `phone-form.tsx`, `countries.ts`,
+  and `login.css`. The form defaults to India, supports country search and
+  selection, validates the
+  backend's international-number format, and posts to the existing OTP proxy.
+  It handles loading, validation, rate-limit and connection errors. Successful
+  requests store only challenge ID, phone number, expiry and resend times in
+  session storage; no JWT or CSRF token is stored. The page stays on a success
+  message until the future `/verify` screen is implemented.
+- Actual verification: frontend lint, `npx tsc --noEmit`, and production
+  build passed. Desktop browser inspection, empty-number validation, US country
+  selection, a real OTP request through the local proxy, and challenge handoff
+  fields were verified. Rate-limit and connection-error display, mobile visual
+  review, and the remaining country entries were not manually verified.
+- The accepted landing page was left unchanged. The initial country list was
+  curated; it has since been replaced by the metadata-backed selector above.
+  The reference used was the
+  Signal registration screen documented in the ACCC's 2020 sign-up walkthrough;
+  the centered browser layout and separate country search are adaptations.
+- Remaining task: Phase 2B.3 — OTP verification screen and navigation, when
+  instructed. Profile setup and session restoration remain later work.
+
 **Phase 2B.1 — Signal-inspired marketing landing page: implemented.**
 
 - Targeted visual refinement: updated the header mark, redrew the banner

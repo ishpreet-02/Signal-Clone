@@ -1,0 +1,40 @@
+.login-page { min-height: 100vh; background: #fff; color: #1b1b1b; padding: 32px 24px 72px; position: relative; }
+.login-back { display: inline-flex; align-items: center; gap: 8px; color: #3a66ed; font-size: 15px; text-decoration: none; }
+.login-back span { font-size: 24px; line-height: 1; }
+.login-back:hover { text-decoration: underline; }
+.login-content { width: min(100%, 380px); margin: 8vh auto 0; text-align: center; }
+.login-logo { width: 64px; height: 64px; color: #3a48ff; margin: 0 auto 32px; }
+.login-logo svg { display: block; width: 100%; height: 100%; }
+.login-content h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.4px; margin: 0 auto 38px; font-weight: 700; max-width: 350px; }
+.phone-form { text-align: left; }
+.phone-form label { display: block; font-size: 14px; font-weight: 600; margin: 20px 0 8px; }
+.phone-form input, .phone-form select { width: 100%; min-width: 0; height: 52px; padding: 0 14px; border: 1px solid #c6cad1; border-radius: 8px; background: #fff; color: #1b1b1b; font: inherit; font-size: 16px; }
+.phone-form input:focus, .phone-form select:focus { outline: 2px solid #3a66ed; outline-offset: 1px; }
+.phone-form input::placeholder { color: #777e87; }
+.phone-fields { display: flex; gap: 10px; }
+.calling-code { display: flex; justify-content: center; align-items: center; flex: 0 0 82px; border: 1px solid #c6cad1; border-radius: 8px; font-size: 16px; }
+.phone-form button { display: block; width: 100%; min-height: 50px; border: 0; border-radius: 25px; background: #3a66ed; color: #fff; font-size: 16px; font-weight: 600; margin-top: 32px; cursor: pointer; }
+.phone-form button:hover:not(:disabled) { background: #2855d5; }
+.phone-form button:disabled { opacity: .6; cursor: wait; }
+.login-error, .country-empty { color: #bd2525; font-size: 14px; margin: 10px 0 0; line-height: 1.4; }
+.login-success { color: #333; font-size: 16px; line-height: 1.5; }
+.country-picker { position: relative; }
+.country-label { display: block; font-size: 14px; font-weight: 600; margin: 20px 0 8px; }
+.phone-form .country-trigger { display: flex; align-items: center; gap: 12px; height: 52px; min-height: 0; margin: 0; padding: 0 14px; border: 1px solid #c6cad1; border-radius: 8px; background: #fff; color: #1b1b1b; font-size: 16px; font-weight: 400; text-align: left; }
+.phone-form .country-trigger:hover:not(:disabled) { background: #fff; }
+.country-trigger:focus-visible { outline: 2px solid #3a66ed; outline-offset: 1px; }
+.country-name, .country-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.country-chevron { color: #5c616b; font-size: 22px; }
+.country-menu { position: absolute; z-index: 5; top: calc(100% + 5px); width: 100%; padding: 8px; background: white; border: 1px solid #c6cad1; border-radius: 8px; box-shadow: 0 8px 24px #0002; }
+.phone-form .country-menu input { height: 42px; }
+.country-options { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; margin-top: 6px; }
+.country-option { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 5px; font-size: 15px; cursor: pointer; }
+.country-option.is-active { background: #eef2ff; }
+.country-option-code { color: #5c616b; }
+.country-check { flex: 0 0 16px; color: #3a66ed; text-align: center; }
+.country-empty { padding: 8px; }
+@media (max-width: 600px) {
+  .login-page { padding: 24px 24px 48px; }
+  .login-content { margin-top: 9vh; }
+  .login-content h1 { font-size: 25px; }
+}
