@@ -23,6 +23,22 @@ which is not stored in this repository. Required outcomes discussed so far are:
 
 These are not claims of completed functionality.
 
+## Approved frontend flow
+
+The planned landing page closely follows the visual appearance of the
+[official Signal website](https://signal.org/) while clearly identifying this
+project as an educational clone and avoiding unsupported encryption claims.
+Its primary **Get Started** action opens a combined phone registration/login
+flow backed by mock OTP. Returning users restore an existing authenticated
+session without another OTP; incomplete profiles proceed to setup and completed
+profiles proceed to chats. There is no separate signup page, password login, or
+QR-code device linking.
+
+The future messaging interface follows Signal Desktop and supports desktop and
+mobile browsers. Approved routes are `/`, `/login`, `/verify`, `/setup-profile`,
+`/chats`, `/chats/[id]`, and `/settings`. These routes and screens are planned,
+not a claim that they are implemented.
+
 ## Approved stack and architecture
 
 - Frontend: Next.js 16, React, TypeScript, Tailwind CSS, App Router.

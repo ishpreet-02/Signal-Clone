@@ -23,6 +23,24 @@ claims of implemented functionality.
 | Signal Desktop-inspired responsive website | Future UI | Browser website, not a native application. |
 | Phase-wise work with user-controlled Git | Ongoing | Keeps scope and history user-controlled. |
 
+## Approved frontend direction
+
+These decisions are approved for future implementation; they do not indicate
+that the corresponding screens are complete.
+
+- The marketing landing page will closely follow the visual layout, typography,
+  spacing, colors, and overall appearance of [Signal's website](https://signal.org/).
+  Identify the site as an educational clone and avoid unsupported encryption
+  claims. Replace the primary download action with **Get Started**.
+- Get Started leads to a single phone-number registration and login flow using
+  the existing mock OTP backend. There is no separate signup, password, or QR
+  device-linking flow.
+- Restore authenticated sessions without another OTP. After authentication,
+  incomplete profiles proceed to setup; completed profiles proceed to chats.
+- The messaging UI follows Signal Desktop, with desktop and mobile browser
+  layouts. Approved routes are `/`, `/login`, `/verify`, `/setup-profile`,
+  `/chats`, `/chats/[id]`, and `/settings`.
+
 ## Deployment
 
 Unresolved. Vercel, Railway, and Alwaysdata have been discussed, but no provider

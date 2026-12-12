@@ -106,8 +106,6 @@ Phase 1B results observed in this environment:
   and failed persistence. Manual logout and profile verification remain pending.
 - The planned authentication backend phases through logout are implemented;
   automated checks pass, while manual end-to-end verification remains pending.
-  Next proposed phase: Phase 2A — Next.js same-origin REST proxy, when directed
-  by the user.
 - Phase 2A adds the Next.js catch-all API route with a six-endpoint allowlist,
   explicit request headers, separate `Set-Cookie` forwarding, no-store responses,
   timeout handling, and production HTTPS enforcement for the upstream URL.
@@ -119,8 +117,10 @@ Phase 1B results observed in this environment:
   (`npx tsc --noEmit`), and the Next.js production build passed. Node emitted a
   module-type warning while running the tests. Live frontend-to-FastAPI browser
   integration remains pending; production deployment requires an HTTPS upstream.
-- Next proposed phase: website registration and OTP interface, after the user
-  approves the UI references and directs the next phase.
+- The user approved the official Signal website as the marketing landing-page
+  reference and approved the browser routes and authentication flow documented
+  in `docs/DECISIONS.md`. The landing page is the next implementation task,
+  immediately after Phase 2A live REST proxy verification. It is not yet built.
 
 ## Roadmap
 
@@ -129,15 +129,18 @@ Phase 1B results observed in this environment:
 3. Phase 1B — Internal OTP verification service
 4. Phase 1C — JWT, HttpOnly cookies, persistent sessions, and public OTP verification
 5. Phase 1D — CSRF, profile, and logout
-6. Phase 2 — Frontend authentication and REST proxy
-7. Phase 3 — Signal Desktop layout
-8. Phase 4 — Contacts and conversations
-9. Phase 5 — Direct messaging and WebSockets
-10. Phase 6 — Indicators, presence, and typing
-11. Phase 7 — Group messaging
-12. Phase 8 — UI completion and settings
-13. Phase 9 — Sample data, testing, deployment, and documentation
-14. Phase 10 — Optional features, if time permits
+6. Phase 2A — Verify the same-origin REST proxy with the live backend
+7. Phase 2B — Build the Signal-inspired educational marketing landing page
+8. Phase 2C — Combined phone login/registration, OTP, session restoration,
+   and profile setup using the approved routes
+9. Phase 3 — Signal Desktop-inspired responsive chat and settings layout
+10. Phase 4 — Contacts and conversations
+11. Phase 5 — Direct messaging and WebSockets
+12. Phase 6 — Indicators, presence, and typing
+13. Phase 7 — Group messaging
+14. Phase 8 — UI completion and settings
+15. Phase 9 — Sample data, testing, deployment, and documentation
+16. Phase 10 — Optional features, if time permits
 
 ## Handover template
 
