@@ -33,7 +33,6 @@ export default function ChatFrame({ children, activeConversation = false }: { ch
   const [logoutError, setLogoutError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
   const name = user?.display_name?.trim() || user?.phone_number || "Account";
-
   async function handleLogout() {
     setLoggingOut(true);
     setLogoutError("");

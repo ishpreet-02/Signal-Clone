@@ -1,7 +1,8 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useAuth } from "@/auth/auth-provider";
 import type { ChatConversation } from "./conversation-types";
 
 type DialogFrameProps = {
@@ -74,27 +75,148 @@ function Avatar({ name, avatarUrl, size = 72 }: { name: string; avatarUrl: strin
   </span>;
 }
 
-export function ConversationInfoPanel({ conversation, open, onClose }: { conversation: ChatConversation; open: boolean; onClose: () => void }) {
+function GroupAvatar({ name, avatarUrl, size = 72 }: { name: string; avatarUrl: string | null; size?: number }) {
+  return <span className="conversation-info-avatar" style={{ width: size, height: size }}>
+    {avatarUrl ? <Image src={avatarUrl} alt="" width={size} height={size} /> : <Image src="/avatars/group-default.svg" alt="" width={size} height={size} />}
+    <span className="sr-only">{name}</span>
+  </span>;
+}
+
+type GroupContact = { id: number; display_name: string | null; phone_number: string; avatar_url: string | null };
+
+export function ConversationInfoPanel({ conversation, open, onClose, currentUserId, onChanged, onLeave }: {
+  conversation: ChatConversation;
+  open: boolean;
+  onClose: () => void;
+  currentUserId?: number;
+  onChanged?: () => void;
+  onLeave?: () => void;
+}) {
   const titleId = useId();
+  const { getCsrfToken, refreshSession } = useAuth();
+  const [contacts, setContacts] = useState<GroupContact[]>([]);
+  const [contactSearch, setContactSearch] = useState("");
+  const [selectedContactIds, setSelectedContactIds] = useState<number[]>([]);
+  const [groupName, setGroupName] = useState(conversation.name);
+  const [groupAvatar, setGroupAvatar] = useState(conversation.avatarUrl);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [removeId, setRemoveId] = useState<number | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const isAdmin = conversation.currentUserRole === "admin";
+  const currentIds = useMemo(() => new Set(conversation.members?.map((member) => Number(member.id)) ?? []), [conversation.members]);
+  const availableContacts = useMemo(() => {
+    const term = contactSearch.trim().toLocaleLowerCase();
+    return contacts.filter((contact) => !currentIds.has(contact.id) &&
+      (!term || `${contact.display_name ?? ""} ${contact.phone_number}`.toLocaleLowerCase().includes(term)));
+  }, [contactSearch, contacts, currentIds]);
+
+  useEffect(() => {
+    if (!open || !conversation.isGroup || !isAdmin) return;
+    let active = true;
+    void fetch("/api/v1/contacts", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Contacts are unavailable.");
+      const data: unknown = await response.json();
+      if (active && Array.isArray(data)) setContacts(data as GroupContact[]);
+    }).catch(() => { if (active) setError("Contacts are unavailable. Try again."); });
+    return () => { active = false; };
+  }, [conversation.isGroup, isAdmin, open]);
+
+  async function updateGroup(path: string, method: "PATCH" | "POST" | "DELETE", body?: unknown) {
+    setBusy(true);
+    setError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch(path, {
+        method,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (response.status === 403) throw new Error("Only group admins can make this change.");
+      if (response.status === 409) {
+        const responseBody = await response.json() as { detail?: string };
+        throw new Error(responseBody.detail || "This group cannot be changed that way.");
+      }
+      if (!response.ok) throw new Error("Unable to update the group. Try again.");
+      onChanged?.();
+      window.dispatchEvent(new Event("signal:conversations-refresh"));
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update the group. Try again.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveGroupInfo() {
+    const body: { name?: string; avatar_url?: string | null } = {};
+    if (groupName.trim() && groupName.trim() !== conversation.name) body.name = groupName.trim();
+    if (groupAvatar !== conversation.avatarUrl) body.avatar_url = groupAvatar;
+    if (Object.keys(body).length === 0) return;
+    await updateGroup(`/api/v1/conversations/${conversation.id}`, "PATCH", body);
+  }
+
+  async function addMembers() {
+    if (!selectedContactIds.length) return;
+    const done = await updateGroup(`/api/v1/conversations/${conversation.id}/members`, "POST", { member_ids: selectedContactIds });
+    if (done) setSelectedContactIds([]);
+  }
+
+  async function removeMember() {
+    if (removeId === null) return;
+    const done = await updateGroup(`/api/v1/conversations/${conversation.id}/members/${removeId}`, "DELETE");
+    if (done) setRemoveId(null);
+  }
+
+  async function leaveGroup() {
+    const done = await updateGroup(`/api/v1/conversations/${conversation.id}/leave`, "POST", {});
+    if (done) { setConfirmLeave(false); onClose(); onLeave?.(); }
+  }
+
   return (
+    <>
     <DialogFrame open={open} onClose={onClose} labelledBy={titleId} panelClass="conversation-info-panel">
       <div className="dialog-title-row">
         <h2 id={titleId}>Conversation info</h2>
         <button type="button" className="dialog-icon-button" aria-label="Close conversation information" onClick={onClose} data-dialog-initial-focus>×</button>
       </div>
       <div className="conversation-info-profile">
-        <Avatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} />
+        {conversation.isGroup ? <GroupAvatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} /> : <Avatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} />}
         <h3>{conversation.name}</h3>
         {conversation.statusText && <p>{conversation.statusText}</p>}
         {conversation.phoneNumber && <p>{conversation.phoneNumber}</p>}
       </div>
       {conversation.isGroup && conversation.members && conversation.members.length > 0 && (
         <section className="conversation-info-section" aria-labelledby={`${titleId}-members`}>
-          <h3 id={`${titleId}-members`}>Members</h3>
-          <ul>{conversation.members.map((member) => <li key={member.id}><Avatar name={member.name} avatarUrl={member.avatarUrl ?? null} size={36} /><span>{member.name}</span></li>)}</ul>
+          <h3 id={`${titleId}-members`}>Members · {conversation.members.length}</h3>
+        <ul>{conversation.members.map((member) => <li key={member.id}><Avatar name={member.name} avatarUrl={member.avatarUrl ?? null} size={36} /><span className="group-member-name">{member.name}<small>{member.role === "admin" ? "Admin" : "Member"}{Number(member.id) === currentUserId ? " · You" : ""}</small></span>{isAdmin && Number(member.id) !== currentUserId && <button type="button" className="group-member-remove" onClick={() => setRemoveId(Number(member.id))} disabled={busy}>Remove</button>}</li>)}</ul>
         </section>
       )}
+      {conversation.isGroup && isAdmin && <section className="conversation-info-section group-admin-controls">
+        <h3>Group settings</h3>
+        <label>Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} /></label>
+        <div className="group-avatar-grid" role="group" aria-label="Group avatar">
+          {Array.from({ length: 8 }, (_, index) => `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`).map((avatar) => (
+            <button type="button" key={avatar} aria-label={`Choose avatar ${avatar.slice(-6, -4)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={38} height={38} /></button>
+          ))}
+        </div>
+        <button type="button" className="group-action-button" onClick={() => void saveGroupInfo()} disabled={busy || !groupName.trim()}>Save group info</button>
+        <h3>Add saved contacts</h3>
+        <input className="group-contact-search" type="search" value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} placeholder="Search contacts" aria-label="Search saved contacts to add" />
+        <ul className="group-add-contacts">{availableContacts.map((contact) => <li key={contact.id}><label><input type="checkbox" checked={selectedContactIds.includes(contact.id)} onChange={() => setSelectedContactIds((selected) => selected.includes(contact.id) ? selected.filter((id) => id !== contact.id) : [...selected, contact.id])} />{contact.display_name || contact.phone_number}</label></li>)}{availableContacts.length === 0 && <li className="group-no-contacts">No matching contacts</li>}</ul>
+        <button type="button" className="group-action-button" onClick={() => void addMembers()} disabled={busy || selectedContactIds.length === 0}>Add selected members</button>
+      </section>}
+      {error && <p className="group-management-error" role="alert">{error}</p>}
+      {conversation.isGroup && <section className="conversation-info-section"><button type="button" className="group-leave-button" onClick={() => setConfirmLeave(true)} disabled={busy}>Leave group</button></section>}
     </DialogFrame>
+    <ConfirmationDialog open={removeId !== null} title="Remove this member?" description="They will no longer see new group messages or group updates." confirmLabel={busy ? "Removing…" : "Remove"} onCancel={() => setRemoveId(null)} onConfirm={() => void removeMember()} />
+    <ConfirmationDialog open={confirmLeave} title="Leave this group?" description="You will no longer receive messages from this group." confirmLabel={busy ? "Leaving…" : "Leave group"} onCancel={() => setConfirmLeave(false)} onConfirm={() => void leaveGroup()} />
+    </>
   );
 }
 

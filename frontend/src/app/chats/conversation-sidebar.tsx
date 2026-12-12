@@ -74,6 +74,14 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
   const [discovery, setDiscovery] = useState<ApiUser | null>(null);
   const [discoveryStatus, setDiscoveryStatus] = useState("");
   const [busyContactId, setBusyContactId] = useState<number | null>(null);
+  const [groupMode, setGroupMode] = useState(false);
+  const [groupStep, setGroupStep] = useState<"members" | "details">("members");
+  const [selectedMembers, setSelectedMembers] = useState<number[]>([]);
+  const [selectedContacts, setSelectedContacts] = useState<Record<number, Contact>>({});
+  const [groupName, setGroupName] = useState("");
+  const [groupAvatar, setGroupAvatar] = useState<string | null>(null);
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupError, setGroupError] = useState("");
 
   const normalizedPhone = useMemo(() => {
     const parsed = parsePhoneNumberFromString(search.trim());
@@ -191,27 +199,101 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
     }
   }
 
+  async function createGroup() {
+    const name = groupName.trim();
+    if (!name || selectedMembers.length === 0) return;
+    setGroupBusy(true);
+    setGroupError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/conversations/groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ name, member_ids: selectedMembers, avatar_url: groupAvatar }),
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (response.status === 403) throw new Error("This request could not be verified. Refresh and try again.");
+      if (!response.ok) throw new Error("Unable to create this group. Try again.");
+      const group = await response.json() as { id: number };
+      router.push(`/chats/${group.id}`);
+    } catch (cause) {
+      setGroupError(cause instanceof Error ? cause.message : "Unable to create this group. Try again.");
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  function toggleGroupMember(contact: Contact) {
+    setSelectedMembers((current) => current.includes(contact.id)
+      ? current.filter((id) => id !== contact.id)
+      : [...current, contact.id]);
+    setSelectedContacts((current) => {
+      if (Object.hasOwn(current, contact.id)) {
+        const next = { ...current };
+        delete next[contact.id];
+        return next;
+      }
+      return { ...current, [contact.id]: contact };
+    });
+  }
+
+  if (groupMode && groupStep === "details") return (
+    <>
+      <header className="sidebar-header compose-sidebar-header">
+        <button type="button" className="compose-back-button" onClick={() => setGroupStep("members")} aria-label="Back to member selection"><Icon name="back" /></button>
+        <h1>New group</h1>
+        <button type="button" className="compose-group-button" onClick={() => void createGroup()} disabled={groupBusy || !groupName.trim()}>{groupBusy ? "Creating…" : "Create"}</button>
+      </header>
+      <div className="group-create-details">
+        <Image className="group-create-preview" src={groupAvatar ?? "/avatars/group-default.svg"} alt="Group avatar preview" width={72} height={72} />
+        <label className="group-name-field">Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} autoFocus /></label>
+        <p>{selectedMembers.length} selected member{selectedMembers.length === 1 ? "" : "s"}</p>
+        <div className="group-create-selected-names">{selectedMembers.map((id) => selectedContacts[id]).filter((contact): contact is Contact => contact !== undefined).map((contact) => <span key={contact.id}>{displayName(contact)}</span>)}</div>
+        <p>Choose a group avatar</p>
+        <div className="group-avatar-grid" role="group" aria-label="Group avatar">
+          {Array.from({ length: 8 }, (_, index) => `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`).map((avatar) => (
+            <button type="button" key={avatar} aria-label={`Choose ${avatar.split("/").at(-1)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={48} height={48} /></button>
+          ))}
+        </div>
+        {groupError && <p className="compose-status is-error" role="alert">{groupError}</p>}
+      </div>
+    </>
+  );
+
   return (
     <>
       <header className="sidebar-header compose-sidebar-header">
         <button type="button" className="compose-back-button" onClick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
-        <h1>New message</h1>
-        <button type="button" className="compose-group-button" title="Coming Soon" aria-label="New group, coming soon" disabled>New group</button>
+        <h1>{groupMode ? "Add members" : "New message"}</h1>
+        {groupMode ? <button type="button" className="compose-group-button" onClick={() => { setGroupMode(false); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); }}>Cancel</button> : <button type="button" className="compose-group-button" onClick={() => { setGroupMode(true); setGroupError(""); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); setGroupName(""); setGroupAvatar(null); }}>New group</button>}
       </header>
       <div className="compose-search-row">
         <label className="chat-search"><Icon name="search" /><input autoFocus type="search" value={search} onChange={(event) => { setSearch(event.target.value); setDiscovery(null); setDiscoveryStatus(""); }} placeholder="Search name or phone number" aria-label="Search contacts or enter an international number" /></label>
       </div>
+      {groupMode && <div className="group-selection-footer">
+        <span className="group-selected-chips">
+          {selectedMembers.map((id) => {
+            const contact = selectedContacts[id];
+            return contact ? <button type="button" key={id} onClick={() => toggleGroupMember(contact)} aria-label={`Remove ${displayName(contact)}`}>{displayName(contact)} ×</button> : null;
+          })}
+          {selectedMembers.length === 0 && "Select members"}
+        </span>
+        <button type="button" className="compose-contact-action" disabled={selectedMembers.length === 0 || loading} onClick={() => { setGroupError(""); setGroupStep("details"); }}>Next</button>
+      </div>}
       <div className="compose-contact-list" aria-live="polite">
-        {hasInternationalNumberPrefix && <div className="compose-discovery-action"><button type="button" onClick={() => void discover()}>Find by phone number</button></div>}
-        {discoveryStatus && <p className="compose-status" role="status">{discoveryStatus}</p>}
-        {discovery && <ContactRow contact={discovery} action={savedIds.has(discovery.id) ?
+        {!groupMode && hasInternationalNumberPrefix && <div className="compose-discovery-action"><button type="button" onClick={() => void discover()}>Find by phone number</button></div>}
+        {!groupMode && discoveryStatus && <p className="compose-status" role="status">{discoveryStatus}</p>}
+        {!groupMode && discovery && <ContactRow contact={discovery} action={savedIds.has(discovery.id) ?
           <button type="button" className="compose-contact-action" onClick={() => void startConversation(discovery)} disabled={busyContactId === discovery.id}>{busyContactId === discovery.id ? "Opening…" : "Message"}</button> :
           <button type="button" className="compose-contact-action" onClick={() => void addContact(discovery)} disabled={busyContactId === discovery.id}>{busyContactId === discovery.id ? "Adding…" : "Add"}</button>} />}
         {loading && <p className="compose-status" role="status">Loading contacts…</p>}
         {error && <p className="compose-status is-error" role="alert">{error}</p>}
         {!loading && !error && contacts.length === 0 && !discovery && <p className="compose-status">No saved contacts found.</p>}
-        {!loading && contacts.map((contact) => <button type="button" className="compose-contact-select" key={contact.id} onClick={() => void startConversation(contact)} disabled={busyContactId !== null}>
-          <ContactRow contact={contact} action={busyContactId === contact.id ? <span className="compose-contact-opening">Opening…</span> : undefined} />
+        {!loading && contacts.map((contact) => <button type="button" className={`compose-contact-select${groupMode && selectedMembers.includes(contact.id) ? " is-selected" : ""}`} key={contact.id} aria-pressed={groupMode ? selectedMembers.includes(contact.id) : undefined} onClick={() => groupMode ? toggleGroupMember(contact) : void startConversation(contact)} disabled={busyContactId !== null}>
+          <ContactRow contact={contact} action={groupMode ? <span className="compose-member-check" aria-hidden="true">{selectedMembers.includes(contact.id) ? "✓" : "＋"}</span> : busyContactId === contact.id ? <span className="compose-contact-opening">Opening…</span> : undefined} />
         </button>)}
       </div>
     </>
@@ -289,12 +371,12 @@ export default function ConversationSidebar() {
         {loadState === "loading" && <div className="conversation-empty" role="status"><strong>Loading chats…</strong></div>}
         {loadState === "error" && <div className="conversation-empty" role="alert"><strong>{error}</strong><button type="button" className="sidebar-retry" onClick={() => void loadConversations()}>Try again</button></div>}
         {loadState === "ready" && conversations.length === 0 && <div className="conversation-empty" role="status"><strong>No chats</strong><span>Recent chats will appear here.</span></div>}
-        {loadState === "ready" && conversations.length > 0 && visibleConversations.length === 0 && <div className="conversation-empty" role="status"><strong>No matching chats</strong><span>Try another search.</span></div>}
+        {loadState === "ready" && conversations.length > 0 && visibleConversations.length === 0 && <div className="conversation-empty" role="status"><strong>{unreadOnly && !search.trim() ? "No unread chats" : "No matching chats"}</strong>{!(unreadOnly && !search.trim()) && <span>Try another search.</span>}</div>}
         {loadState === "ready" && visibleConversations.map((item) => {
           const row: ConversationRowData = {
             id: String(item.id),
             name: item.display_name,
-            avatarUrl: item.avatar_url,
+            avatarUrl: item.type === "group" ? item.avatar_url ?? "/avatars/group-default.svg" : item.avatar_url,
             latestMessage: item.latest_message,
             previewPrefix: item.latest_message_sender_id === user?.id ? "You: " : item.type === "group"
               ? `${item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.display_name || item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.phone_number || ""}: `
