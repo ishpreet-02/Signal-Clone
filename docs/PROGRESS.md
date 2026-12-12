@@ -84,6 +84,20 @@ Phase 1B results observed in this environment:
 
 ## Current next task
 
+**Phase 2C — Profile setup viewport alignment: CSS updated; visual checks pending.**
+
+- Changed only `frontend/src/app/setup-profile/setup-profile.css`: tightened
+  top spacing, logo/heading gaps, avatar preview and option dimensions, grid row
+  spacing, display-name spacing and button margin. Added desktop height breakpoints
+  while preserving the four-column avatar grid and natural page overflow.
+- Actual checks: `npm run lint`, `npx tsc --noEmit`, and `npm run build`
+  passed. A Playwright attempt to inspect `/setup-profile` redirected to
+  `/login` because the browser did not have an incomplete authenticated
+  profile. Required visual checks at 1920×1080, 1440×900, and 1366×768 remain
+  pending; do not treat viewport fit as visually verified.
+- Next: inspect the setup form in an authenticated incomplete-profile session
+  at the requested desktop sizes.
+
 **Phase 2B.3 — OTP verification page: implemented; destination screens pending.**
 
 - Added `frontend/src/app/verify/page.tsx`, `verify-form.tsx`, and

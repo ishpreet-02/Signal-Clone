@@ -1,0 +1,40 @@
+.profile-content { margin-top: clamp(8px, 2vh, 20px); }
+.profile-content .login-logo { width: 52px; height: 52px; margin-bottom: 14px; }
+.profile-content h1 { margin-bottom: 14px; }
+.profile-status { font-size: 16px; line-height: 1.5; color: #5c616b; }
+.profile-retry { border: 0; background: transparent; color: #3a66ed; cursor: pointer; font-size: 15px; }
+.avatar-preview { width: 86px; height: 86px; margin: 0 auto 12px; overflow: hidden; border-radius: 50%; }
+.avatar-preview img, .avatar-preview svg { display: block; width: 100%; height: 100%; }
+.avatar-options { border: 0; margin: 0; padding: 0; }
+.avatar-options legend { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.avatar-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 10px; }
+.phone-form .avatar-option { display: grid; place-items: center; width: 58px; height: 58px; margin: 0 auto; border: 2px solid transparent; border-radius: 50%; cursor: pointer; position: relative; }
+.avatar-option img { width: 100%; height: 100%; border-radius: 50%; }
+.avatar-option.selected { border-color: #3a66ed; }
+.phone-form .avatar-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.avatar-option:has(input:focus-visible) { outline: 2px solid #3a66ed; outline-offset: 3px; }
+.profile-form > label[for="display-name"] { margin-top: 12px; }
+.profile-form > button[type="submit"] { margin-top: 18px; }
+@media (max-height: 820px) and (min-width: 601px) {
+  .profile-content { margin-top: 4px; }
+  .profile-content .login-logo { width: 46px; height: 46px; margin-bottom: 8px; }
+  .profile-content h1 { margin-bottom: 8px; }
+  .avatar-preview { width: 76px; height: 76px; margin-bottom: 8px; }
+  .avatar-options legend { margin-bottom: 3px; }
+  .avatar-grid { gap: 2px 8px; }
+  .phone-form .avatar-option { width: 52px; height: 52px; }
+  .profile-form > label[for="display-name"] { margin-top: 6px; }
+  .profile-form > button[type="submit"] { margin-top: 12px; }
+}
+@media (max-height: 680px) and (min-width: 601px) {
+  .profile-content .login-logo { width: 40px; height: 40px; margin-bottom: 5px; }
+  .profile-content h1 { font-size: 24px; margin-bottom: 5px; }
+  .avatar-preview { width: 64px; height: 64px; margin-bottom: 5px; }
+  .avatar-grid { gap: 0 6px; }
+  .phone-form .avatar-option { width: 46px; height: 46px; }
+  .profile-form > label[for="display-name"] { margin-top: 4px; }
+  .profile-form > button[type="submit"] { margin-top: 8px; }
+}
+@media (max-width: 600px) {
+  .profile-content { margin-top: 16px; }
+}

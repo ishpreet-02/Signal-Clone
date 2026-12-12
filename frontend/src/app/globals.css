@@ -83,3 +83,27 @@ a { color: inherit; }
   .announcement p { font-size: 13px; }
   .hero h1 { font-size: 46px; }
 }
+
+/* Profile form spacing */
+.phone-form.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.profile-form .avatar-preview {
+  margin-bottom: 4px;
+}
+
+.profile-form .avatar-options {
+  margin: 0;
+  padding: 16px;
+}
+
+.profile-form .avatar-grid {
+  gap: 12px;
+}
+
+.profile-form button {
+  margin-top: 4px;
+}
