@@ -17,6 +17,24 @@
 - It does not create users or authenticated sessions, and does not expose the
   mock OTP in its response.
 
+### Phase 1B — Internal OTP verification and user registration
+
+- Added a future-endpoint input schema and a reusable async verification service.
+- The service returns typed outcomes for unknown, expired, consumed, exhausted,
+  and incorrect challenges; it uses constant-time OTP comparison.
+- It creates or retrieves a user by the challenge's normalized phone number,
+  preserves existing profile fields, consumes successful challenges, and never
+  creates an authenticated session.
+- Verification is caller-owned: callers start the short SQLite write transaction,
+  then commit or roll back verification together with any future session work.
+- Focused temporary SQLite tests cover persistence, single-use behavior, attempt
+  accounting, concurrent verification, duplicate-user prevention, rollback, and
+  no-session behavior.
+- **Awaiting user-side pytest verification:** this environment could not start
+  `backend/.venv/Scripts/python.exe` to execute the new tests.
+- Corrected two Phase 1B expired/consumed test assertions to inspect typed
+  result failures and verify they return no user or account creation.
+
 ## Latest user-verified results
 
 The following results were supplied by the user and were not executed during
@@ -32,13 +50,25 @@ this documentation task:
 Git history includes Phase 1A as `0fa1bf1 feat(auth): implement OTP challenge
 request endpoint`.
 
+## Latest implementation verification
+
+Phase 1B results observed in this environment:
+
+- `ruff check .`: passed.
+- `ruff format --check .`: 31 files already formatted.
+- `python -m pytest -v tests/test_otp_verification.py`: pending; the virtual
+  environment interpreter was inaccessible.
+- Full test suite and `alembic check`: pending user-side verification.
+- User reported the pre-correction run as 36 passed and 1 failed; rerun is
+  required to confirm the expected 37 passing tests.
+
 ## Current next task
 
-**Phase 1B — Internal OTP verification service and user-registration logic.**
+**Phase 1C — JWT, cookies, and sessions.**
 
-Not started according to the current source. Do not expose the public
-verification endpoint yet. JWTs, session creation, and cookies belong to Phase
-1C.
+Do not begin until Phase 1B's full test suite is user-verified. The public OTP
+verification endpoint, JWT issuance, session creation, and cookies belong to
+Phase 1C.
 
 ## Roadmap
 

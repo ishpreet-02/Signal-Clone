@@ -25,3 +25,15 @@ class OTPRequestResponse(BaseModel):
     expires_in: int
     resend_after: int
     message: str
+
+
+class OTPVerificationRequest(BaseModel):
+    challenge_id: UUID
+    otp: str
+
+    @field_validator("otp")
+    @classmethod
+    def validate_otp(cls, value: str) -> str:
+        if not re.fullmatch(r"[0-9]{6}", value, re.ASCII):
+            raise ValueError("OTP must contain exactly six digits.")
+        return value
