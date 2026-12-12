@@ -1,4 +1,4 @@
-export type MessageDeliveryStatus = "sending" | "sent" | "delivered" | "read";
+export type MessageDeliveryStatus = "sending" | "sent" | "delivered" | "read" | "failed";
 
 export type ConversationMessage = {
   id: string;
@@ -16,10 +16,13 @@ export type ChatConversation = {
   name: string;
   avatarUrl: string | null;
   isGroup: boolean;
+  updatedAt?: string;
   statusText?: string;
   phoneNumber?: string;
-  members?: Array<{ id: number | string; name: string; avatarUrl?: string | null }>;
+  currentUserRole?: "admin" | "member";
+  members?: Array<{ id: number | string; name: string; avatarUrl?: string | null; role?: "admin" | "member" }>;
   messageRequestStatus?: "pending" | "accepted" | "blocked" | null;
   messageRequestDirection?: "incoming" | "outgoing" | null;
   messageRequestBlockedByMe?: boolean;
+  messageRequestAcceptedAt?: string | null;
 };
