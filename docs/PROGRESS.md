@@ -84,7 +84,7 @@ Phase 1B results observed in this environment:
 
 ## Latest implementation status
 
-**Phase 8A–8F implemented; frontend lint, TypeScript, production build, and 17 proxy tests passed; manual multi-browser verification pending; next proposed phase: Phase 9.**
+**Phase 9D — Production deployment preparation complete (Railway + Vercel configs, startup script, and `docs/DEPLOYMENT.md`); frontend lint, TypeScript, production build, and 17 proxy tests passed, plus backend Ruff checks passed (60 files); backend pytest verification and manual cloud rollout awaiting user execution.**
 
 ### Instant-navigation correction
 
@@ -909,6 +909,108 @@ unread, and reconnect scenarios to check regressions.
   - Live browser & multi-account acceptance testing for Phase 8A–8F plus direct/group messaging regressions.
 - **Next proposed phase:** Phase 9 — Repeatable SQLite database seeding, final end-to-end verification, README/architecture documentation, and deployment.
 
+## Phase 9A + Phase 9C — Database Seeding and Project Documentation
+
+**Status: Phase 9A and Phase 9C implemented; backend Ruff lint/format passed (58 files); seed pytest suite (`backend/tests/test_seed.py`), manual seeding (`python -m app.seed`), and multi-browser verification awaiting user terminal execution.**
+
+### Checkpoint status
+
+- **Phase 9A — Repeatable database seeding (implemented; Ruff lint/format verified; pytest run awaiting user execution):**
+  - Created `backend/app/seed.py` runnable via `python -m app.seed` against the configured async SQLite database (`AsyncSessionLocal` / `get_settings()`).
+  - Verifies Alembic schema migration to `0004_group_avatar` before seeding (`SeedMigrationError`).
+  - Seeds 8 completed demo accounts (`+12025550101`–`+12025550108`, avatars `/avatars/avatar-01.svg`–`/avatars/avatar-08.svg`, no pre-created sessions or OTP challenges — compatible with mock OTP `123456`), 24 directional contacts (mutual, one-way, and unsaved pairs), 9 direct conversations (6 accepted, 2 pending incoming requests for primary accounts Aarav & Riya, 1 blocked thread between Kabir & Meera), 3 group conversations (`College Friends`, `Project Team` with Kabir joining mid-history after setup messages, `Weekend Plans`), 104 deterministic UUIDv5 messages, and eligible `MessageReceipt` rows (`sent`, `delivered`, `read`, with pending/blocked requests never marked read).
+  - Enforces full idempotency (`inserted`/`reused` counts, zero duplicates on repeat runs), preserves existing timestamps and unrelated records, and rolls back safely on profile/conversation conflicts (`SeedConflictError`).
+  - Created `backend/tests/test_seed.py` (5 isolated temporary-DB tests covering migration gate, full seed + idempotency + `PRAGMA integrity_check`/`foreign_key_check`, unrelated-data preservation, conflict rollback safety, and OTP login + conversation/unread/group-history API checks).
+- **Phase 9C — Project documentation & safe env example (implemented):**
+  - Replaced root `README.md` with complete 15-section technical documentation: project overview, implemented vs placeholder features, exact dependency versions from manifests, Mermaid architecture and ER diagrams matching models/migrations, project directory tree, Windows CMD & macOS/Linux setup commands, environment variable reference, demo account table & evaluator walkthrough, REST API reference, WebSocket frame/event protocol, security controls, testing commands/status, limitations, and deployment requirements (no live URL fabricated prior to Phase 9D).
+  - Updated `backend/.env.example` with explicit non-production 32+ byte placeholder values for `JWT_SECRET_KEY` and `CSRF_SECRET_KEY` so fresh clones copying `.env.example` to `.env` boot without `503` key-length failures.
+
+### Files created and modified (Phase 9A + 9C)
+
+- **Phase 9A (Database Seeding):**
+  - Created `backend/app/seed.py`
+  - Created `backend/tests/test_seed.py`
+- **Phase 9C (Documentation & Fresh-Setup Config Example):**
+  - Modified `README.md`
+  - Modified `backend/.env.example`
+  - Modified `docs/PROGRESS.md`
+
+### Verification results (Phase 9A + 9C)
+
+- **Agent-verified backend checks:**
+  - `.venv\Scripts\ruff.exe check .`: passed (0 errors across `backend/` including `app/seed.py` and `tests/test_seed.py`).
+  - `.venv\Scripts\ruff.exe format --check .`: passed (58 Python files formatted).
+- **Blocked in sandbox / awaiting user terminal execution:**
+  - `.venv\Scripts\python.exe -m pytest -vv tests/test_seed.py -o faulthandler_timeout=20`: sandbox denied launching `.venv\Scripts\python.exe` (`The file cannot be accessed by the system.`); pending user verification in local CMD.
+  - Development database seeding (`python -m app.seed` against `backend/signal.db`): intentionally not executed automatically; pending user execution.
+  - Live multi-browser acceptance testing and Phase 9D deployment: pending.
+- **Unchanged previously verified baseline:**
+  - Backend pytest suite prior to Phase 9: 106 passed; Alembic schema consistency check (`0004_group_avatar`) passed; Phase 8 frontend lint, TypeScript, production build, and 17 proxy tests passed.
+- **Next proposed phase:** User executes `tests/test_seed.py`, full backend suite, and `python -m app.seed`, followed by Phase 9B manual verification and Phase 9D deployment.
+
+## Phase 9B — Final Functional Corrections Before Deployment
+
+**Status: Implemented (all 5 corrections); frontend `npm run lint`, `npx tsc --noEmit`, `npm run build`, 17 proxy tests, and backend Ruff checks passed; backend pytest suite (`tests/test_messages.py`, `tests/test_seed.py`) and live browser acceptance testing awaiting user execution.**
+
+### Corrections implemented
+
+1. **Real-time typing indicators:**
+   - Root causes: `MessageList` auto-scroll effect did not include `typingUsers`, leaving the `.typing-indicator` mounted below the scroll fold on scrollable threads; `ConversationRoute` tore down `window` event listeners whenever `currentLoad?.data` changed and relied strictly on `currentLoad?.data?.participants`; `useMessageSocket` reconnected on `user` object identity updates and did not gate outbound frames on `authenticated === true`; `MessageComposer` could drop quick restarts within the backend `0.75s` rate window and did not clear/stop smoothly on cached conversation changes.
+   - Fixes: updated `frontend/src/app/chats/message-list.tsx` to reset scroll position per conversation and scroll `bottomRef` into view when typing indicators appear near bottom; updated `frontend/src/app/chats/conversation-route.tsx` to use stable refs for `window` listeners, resolve participant names from active metadata or sidebar list, clear a sender's typing state immediately on `message.created`, and key `MessageComposer` by `currentConversation.id`; updated `frontend/src/app/chats/message-composer.tsx` with `800ms` restart scheduling and `2500ms` idle/heartbeat intervals; updated `frontend/src/app/chats/use-message-socket.ts` to depend on `user?.id` and require `authenticated === true` before sending; added typing dot bounce animation in `frontend/src/app/chats/chats.css`.
+2. **Composer viewport overflow:**
+   - Root cause: `.signal-desktop` omitted `grid-template-rows: minmax(0, 1fr)` and `.conversation-sidebar` / `.signal-rail` omitted `min-height: 0`, so long conversation lists stretched the CSS Grid row past `100dvh` while `.signal-desktop { overflow: hidden; }` clipped `.message-composer` at the bottom.
+   - Fix: updated `frontend/src/app/chats/chats.css` to enforce `grid-template-rows: minmax(0, 1fr)`, `min-height: 0` on `.signal-desktop`, `.signal-rail`, `.conversation-sidebar`, and `.chat-workspace`, internal rail/list/message scrolling, and non-shrinking composer/header containers.
+3. **Settings modal width & layout:**
+   - Root causes: `chats.css` targeted `.dialog-panel.settings-dialog` (and `.dialog-panel.placeholder-dialog`) while `DialogFrame` renders class `.conversation-dialog`, causing the Settings modal to fall back to `440px` generic dialog width; `.settings-card-header` and `.settings-muted` lacked CSS rules, causing `Blocked conversations` and `Encryption & safety numbers` titles to concatenate with descriptions; `.settings-row span` used `word-break: break-word` without `white-space: nowrap` on pills.
+   - Fix: updated `frontend/src/app/chats/chats.css` to target `.conversation-dialog.settings-dialog` (`min(900px, calc(100vw - 32px))`), added `.settings-card-header` and `.settings-muted` styling, fixed `.settings-row` flex/wrapping behavior, and updated `.conversation-dialog.placeholder-dialog`.
+4. **Functional unblock workflow (no database migration required):**
+   - Design & schema check: existing `conversations` columns (`message_request_status`, `message_requester_id`, `message_request_blocked_by_id`, `message_request_accepted_at`) already track blocker ownership and acceptance timestamps; combined with saved `contacts` and prior blocker reply history (`_restored_unblock_status`), accepted vs unaccepted pre-block state is restored reliably without adding columns or requiring a migration.
+   - Backend: added `unblock_conversation` in `backend/app/features/conversations/service.py` and `POST /api/v1/conversations/{conversation_id}/unblock` in `backend/app/features/conversations/router.py` enforcing active direct membership, blocker-only authorization (`403` for blocked peer), CSRF + exact Origin validation, atomic commit, idempotent repeat behavior, and post-commit `conversation.updated` WebSocket broadcast.
+   - Proxy & Frontend UI: allowlisted `conversations/{id}/unblock` (`POST`) in `frontend/src/app/api/v1/[...path]/route.ts`, updated `frontend/tests/api-proxy.test.mjs`, and added confirmation-gated functional **Unblock** controls in `frontend/src/app/chats/settings-panel.tsx` (Settings -> Privacy), `frontend/src/app/chats/conversation-route.tsx` (blocked conversation banner), and `frontend/src/app/chats/conversation-dialogs.tsx` (`ConversationInfoPanel`).
+   - Backend regression tests: added `test_unblock_pending_request_restores_pending_and_enforces_authorization` and `test_unblock_accepted_conversation_restores_messaging_and_keeps_groups_unaffected` in `backend/tests/test_messages.py`.
+5. **Persistent chat shell & smooth conversation switching:**
+   - Root cause: `ChatFrame` and `ConversationSidebar` rendered inside `chats/page.tsx` and `chats/[id]/page.tsx`, unmounting and resetting `loadConversations()` to `Loading chats…` on every route transition; `ConversationRoute` held non-shared message state and fetched metadata before messages sequentially.
+   - Fixes: created `frontend/src/app/chats/chat-store-provider.tsx` (user-scoped bounded LRU cache for up to 25 conversations × 200 messages, silent background sidebar refreshes, WebSocket updates for cached inactive chats, hover/focus prefetching, full eviction on logout/account switch) and `frontend/src/app/chats/chats-shell.tsx` (`<Suspense>`-safe persistent shell mounted in `frontend/src/app/chats/layout.tsx`); updated `frontend/src/app/chats/page.tsx`, `frontend/src/app/chats/[id]/page.tsx`, `frontend/src/app/settings/page.tsx`, `frontend/src/app/chats/conversation-sidebar.tsx`, `frontend/src/app/chats/conversation-row.tsx`, and `frontend/src/app/chats/conversation-route.tsx`.
+
+### Verification results (Phase 9B)
+
+- **Agent-verified frontend checks (after final edit):**
+  - `npm run lint`: passed (0 errors, 0 warnings).
+  - `npx tsc --noEmit`: passed (exit code 0).
+  - `npm run build` (`next build`, Next.js 16.5.1 Turbopack): passed (`10/10` pages including `/chats`, `/chats/[id]`, `/settings`).
+  - `node --test tests/*.test.mjs`: passed (**17 passed, 0 failed**).
+- **Agent-verified backend static checks:**
+  - `.venv\Scripts\ruff.exe check .`: passed (0 errors).
+  - `.venv\Scripts\ruff.exe format --check .`: passed (58 Python files formatted).
+- **Pending / user-side execution:**
+  - Backend pytest suite (`tests/test_seed.py`, `tests/test_messages.py`, full suite) — sandbox cannot execute `.venv\Scripts\python.exe`.
+  - Manual multi-browser acceptance testing across all 5 Phase 9B fixes.
+- **Profile popover rail clipping fix (Post-Phase 9B follow-up):** Removed `overflow-y: auto` from `.signal-rail` in `frontend/src/app/chats/chats.css` (restoring `overflow: visible` with `z-index: 20` and compact short-height spacing) so `.account-popover` and `.rail-popover` render cleanly above `.conversation-sidebar` without clipping or horizontal rail scrollbars.
+- **Next proposed phase:** User runs backend pytest verification and manual multi-browser verification, then proceeds to **Phase 9D — Deployment**.
+
+## Phase 9D — Production Deployment Preparation
+
+**Status: Deployment configuration and documentation complete; backend Ruff checks (60 files) and frontend lint/tsc/build/proxy checks passed; backend pytest execution (`tests/test_deployment_config.py`, full suite) and actual Railway/Vercel cloud rollout awaiting user execution.**
+
+### Deployment artifacts created and verified
+
+1. **Backend Railway configuration (`backend/`):**
+   - Created `backend/.python-version` (`3.13`).
+   - Created `backend/app/start.py` to validate `PORT`, run `python -m alembic upgrade head` after the persistent `/data` volume is mounted, and `os.execvp` single-worker Uvicorn (`--host 0.0.0.0 --port <PORT> --workers 1`, no `--reload`).
+   - Created `backend/railway.toml` configuring `startCommand = "python -m app.start"`, `healthcheckPath = "/health"`, `healthcheckTimeout = 60`, and restart policy (`ON_FAILURE`, max 5 retries).
+   - Verified compatibility of `sqlite+aiosqlite:////data/signal.db` with `backend/app/database/connection.py` (`Path("/data/signal.db")`, WAL mode, `busy_timeout = 5000`, `PRAGMA foreign_keys = ON`) and `backend/alembic/env.py`.
+   - Added `backend/tests/test_deployment_config.py` checking `.python-version`, `railway.toml`, `start.py` single-worker command & port validation, `/data/signal.db` URL parsing, and `APP_ENV=production` + `AUTH_COOKIE_SECURE` security rules.
+2. **Documentation & security boundaries:**
+   - Created `docs/DEPLOYMENT.md` with cryptographically secure secret-generation commands, complete Railway & Vercel environment-variable tables, step-by-step setup instructions, circular domain-origin resolution order, one-time initial seeding procedure (`railway run python -m app.seed`), and post-deployment verification checklist.
+   - Updated Section 15 of `README.md` to reference `docs/DEPLOYMENT.md` and `python -m app.start` without inventing deployed URLs.
+   - Confirmed `frontend/` deploys natively as a standalone Next.js 16 project on Vercel (`Root Directory: frontend`) with no extra `vercel.json` required.
+
+### Verification results (Phase 9D)
+
+- **Backend static checks:** `.venv\Scripts\ruff.exe check .` passed; `.venv\Scripts\ruff.exe format --check .` passed (`60 files already formatted`).
+- **Frontend checks (latest run):** `node --test tests/*.test.mjs` (**17 passed, 0 failed**), `npm run lint`, `npx tsc --noEmit`, and `npm run build` (`10/10` pages) verified.
+- **Pending user execution:** Full backend pytest suite (including `tests/test_seed.py`, `tests/test_messages.py`, `tests/test_deployment_config.py`) and live Railway + Vercel deployment rollout.
+
 ## Roadmap
 
 1. Phase 0 — Project/database foundation
@@ -930,12 +1032,17 @@ unread, and reconnect scenarios to check regressions.
     placeholder end-to-end encryption (implemented; frontend checks passed;
     manual browser verification pending).
 15. Phase 9A — Mandatory repeatable, duplicate-safe seeding of the actual SQLite
-    database with multiple users, contacts, direct/group conversations, and messages.
-16. Phase 9B — Mandatory final testing and a usable setup/deployed demo.
+    database with multiple users, contacts, direct/group conversations, and messages
+    (implemented; Ruff passed; isolated seed pytest and DB seeding awaiting user run).
+16. Phase 9B — Mandatory final testing, bug fixes, and usable setup/deployed demo
+    (functional corrections implemented; frontend lint/tsc/build/proxy tests and
+    backend Ruff passed; backend pytest and multi-browser verification pending).
 17. Phase 9C — Mandatory README: demo credentials, setup, stack, architecture,
     database schema and ER diagram, assumptions, mock OTP, simulated encryption,
-    and placeholders.
-18. Phase 9D — Mandatory deployment of the working website.
+    and placeholders (implemented).
+18. Phase 9D — Mandatory deployment of the working website
+    (deployment configs and `docs/DEPLOYMENT.md` prepared; live cloud rollout
+    and backend pytest run pending user execution).
 19. Phase 10 — Optional work only after mandatory features and deployment:
     attachments, reactions, quoted replies, disappearing messages, dark mode,
     responsive design refinement, and keyboard shortcuts.
