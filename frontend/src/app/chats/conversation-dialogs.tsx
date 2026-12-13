@@ -14,7 +14,7 @@ type DialogFrameProps = {
   panelClass?: string;
 };
 
-function DialogFrame({ open, onClose, labelledBy, describedBy, children, panelClass = "" }: DialogFrameProps) {
+export function DialogFrame({ open, onClose, labelledBy, describedBy, children, panelClass = "" }: DialogFrameProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
 
@@ -195,6 +195,14 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
         <section className="conversation-info-section" aria-labelledby={`${titleId}-members`}>
           <h3 id={`${titleId}-members`}>Members · {conversation.members.length}</h3>
         <ul>{conversation.members.map((member) => <li key={member.id}><Avatar name={member.name} avatarUrl={member.avatarUrl ?? null} size={36} /><span className="group-member-name">{member.name}<small>{member.role === "admin" ? "Admin" : "Member"}{Number(member.id) === currentUserId ? " · You" : ""}</small></span>{isAdmin && Number(member.id) !== currentUserId && <button type="button" className="group-member-remove" onClick={() => setRemoveId(Number(member.id))} disabled={busy}>Remove</button>}</li>)}</ul>
+        </section>
+      )}
+      {!conversation.isGroup && (
+        <section className="conversation-info-section" aria-labelledby={`${titleId}-safety`}>
+          <h3 id={`${titleId}-safety`}>Privacy &amp; encryption</h3>
+          <p className="conversation-safety-note">
+            Messages are sent over this web client and persisted on the server. End-to-end Signal Protocol encryption and safety number verification are simulated placeholders and are not active.
+          </p>
         </section>
       )}
       {conversation.isGroup && isAdmin && <section className="conversation-info-section group-admin-controls">
