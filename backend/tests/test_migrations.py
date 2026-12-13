@@ -211,7 +211,7 @@ def _assert_head_schema_and_integrity(db_path: Path, cfg: Config) -> None:
     conn = sqlite3.connect(db_path)
     try:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("0004_group_avatar",)
+        assert version == ("0005_conversation_clear_watermark",)
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
@@ -235,6 +235,9 @@ def _assert_head_schema_and_integrity(db_path: Path, cfg: Config) -> None:
                     cols = {
                         col["name"]: col for col in insp.get_columns("conversations")
                     }
+                    member_cols = {
+                        col["name"] for col in insp.get_columns("conversation_members")
+                    }
                     fks = insp.get_foreign_keys("conversations")
                     checks = {
                         ck["name"] for ck in insp.get_check_constraints("conversations")
@@ -253,6 +256,7 @@ def _assert_head_schema_and_integrity(db_path: Path, cfg: Config) -> None:
                     }
                     return (
                         cols,
+                        member_cols,
                         fks,
                         checks,
                         uniques,
@@ -264,6 +268,7 @@ def _assert_head_schema_and_integrity(db_path: Path, cfg: Config) -> None:
 
                 (
                     cols,
+                    member_cols,
                     fks,
                     checks,
                     uniques,
@@ -272,6 +277,8 @@ def _assert_head_schema_and_integrity(db_path: Path, cfg: Config) -> None:
                     member_indexes,
                     receipt_indexes,
                 ) = await connection.run_sync(inspect_schema)
+
+                assert "cleared_through_message_id" in member_cols
 
                 assert {
                     "id",
@@ -371,6 +378,29 @@ def test_upgrade_from_populated_0001_preserves_data(tmp_path: Path) -> None:
 
     _assert_data_preserved(db_path, ids)
     _assert_head_schema_and_integrity(db_path, cfg)
+
+
+def test_upgrade_from_0004_to_0005_preserves_existing_data(tmp_path: Path) -> None:
+    db_path = tmp_path / "upgrade_0004.db"
+    cfg = _alembic_config(db_path)
+
+    command.upgrade(cfg, "0001_core_schema")
+    ids = _seed_0001_data(db_path)
+    command.upgrade(cfg, "0004_group_avatar")
+
+    command.upgrade(cfg, "head")
+
+    _assert_data_preserved(db_path, ids)
+    _assert_head_schema_and_integrity(db_path, cfg)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        watermarks = conn.execute(
+            "SELECT cleared_through_message_id FROM conversation_members"
+        ).fetchall()
+        assert watermarks and all(row == (None,) for row in watermarks)
+    finally:
+        conn.close()
 
 
 def test_recover_from_partially_applied_0002_state(tmp_path: Path) -> None:
