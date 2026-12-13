@@ -5,6 +5,15 @@ import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import ChatFrame from "./chat-frame";
+import {
+  mergeMessages,
+  toChatMessage,
+  useChatStore,
+  type CachedConversationEntry,
+  type ConversationApiItem,
+  type MessageApiItem,
+  type MessagePageApiItem,
+} from "./chat-store-provider";
 import ConversationHeader from "./conversation-header";
 import MessageComposer from "./message-composer";
 import MessageList from "./message-list";
@@ -14,64 +23,6 @@ import "./chats.css";
 import type { DevelopmentConversationFixture } from "./fixtures/development-conversations";
 
 const developmentFixtureIds = ["development-preview", "development-direct-preview"];
-type ConversationApi = {
-  id: number;
-  type: "direct" | "group";
-  current_user_role: "admin" | "member";
-  member_count: number;
-  display_name: string;
-  avatar_url: string | null;
-  participants: Array<{ id: number; display_name: string | null; phone_number: string; avatar_url: string | null; role: "admin" | "member" }>;
-  message_request_status: "pending" | "accepted" | "blocked" | null;
-  message_request_direction: "incoming" | "outgoing" | null;
-  message_request_blocked_by_me: boolean;
-  message_request_accepted_at: string | null;
-  updated_at: string;
-};
-type ConversationLoad = { id: string; status: "ready" | "error" | "missing"; data?: ConversationApi };
-type MessageApi = {
-  id: number;
-  conversation_id: number;
-  sender_id: number;
-  client_message_id: string;
-  content: string;
-  created_at: string;
-  sender_name: string;
-  sender_avatar_url: string | null;
-  status?: "sent" | "delivered" | "read";
-};
-type ReceiptApi = { conversation_id: number; message_id: number; user_id: number; delivered_at: string | null; read_at: string | null };
-type MessagePageApi = { messages: MessageApi[]; has_more: boolean; next_before_id: number | null; next_after_id: number | null };
-
-function toChatMessage(message: MessageApi, currentUserId: number): ConversationMessage {
-  return {
-    id: String(message.id),
-    senderId: message.sender_id,
-    senderName: message.sender_name,
-    senderAvatarUrl: message.sender_avatar_url,
-    text: message.content,
-    createdAt: message.created_at,
-    status: message.sender_id === currentUserId ? (message.status ?? "sent") : undefined,
-    clientMessageId: message.client_message_id,
-  };
-}
-
-function mergeMessages(current: ConversationMessage[], incoming: ConversationMessage[]) {
-  const byId = new Map(current.map((message) => [message.id, message]));
-  const byClientId = new Map(current.filter((message) => message.clientMessageId).map((message) => [message.clientMessageId!, message]));
-  for (const message of incoming) {
-    const matched = byId.get(message.id) ?? (message.clientMessageId ? byClientId.get(message.clientMessageId) : undefined);
-    if (matched) byId.delete(matched.id);
-    byId.set(message.id, { ...matched, ...message });
-    if (message.clientMessageId) byClientId.set(message.clientMessageId, byId.get(message.id)!);
-  }
-  return [...byId.values()].sort((left, right) => {
-    const a = Number(left.id);
-    const b = Number(right.id);
-    if (Number.isFinite(a) && Number.isFinite(b)) return a - b;
-    return new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime();
-  });
-}
 
 function emitSidebarRefresh() {
   window.dispatchEvent(new Event("signal:conversations-refresh"));
@@ -90,35 +41,84 @@ function presenceLabel(online: boolean | null, lastSeenAt: string | null, now: n
   return `Last seen ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(timestamp))}`;
 }
 
-function RouteStatus({ children, error, onRetry }: { children: string; error?: boolean; onRetry?: () => void }) {
-  return <main className="auth-route-status" role={error ? "alert" : "status"}>
-    <p>{children}</p>{error && onRetry && <button type="button" onClick={onRetry}>Try again</button>}
-  </main>;
+function WorkspaceStatus({
+  children,
+  error,
+  onRetry,
+  fullScreen = false,
+}: {
+  children: string;
+  error?: boolean;
+  onRetry?: () => void;
+  fullScreen?: boolean;
+}) {
+  const className = fullScreen ? "auth-route-status" : "conversation-workspace-loading";
+  if (fullScreen) {
+    return (
+      <main className={className} role={error ? "alert" : "status"}>
+        <p>{children}</p>
+        {error && onRetry && <button type="button" onClick={onRetry}>Try again</button>}
+      </main>
+    );
+  }
+  return (
+    <div className={className} role={error ? "alert" : "status"}>
+      <p>{children}</p>
+      {error && onRetry && <button type="button" onClick={onRetry}>Try again</button>}
+    </div>
+  );
 }
 
 export default function ConversationRoute() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const { user, status, error, refreshSession, getCsrfToken } = useAuth();
+  const {
+    conversations,
+    cachedConversations,
+    refreshConversations,
+    upsertConversationMeta,
+    upsertConversationMessages,
+    invalidateCachedConversation,
+  } = useChatStore();
+
   const [comingSoon, setComingSoon] = useState("");
-  const [requestAction, setRequestAction] = useState<"accept" | "block" | null>(null);
+  const [requestAction, setRequestAction] = useState<"accept" | "block" | "unblock" | null>(null);
   const [requestError, setRequestError] = useState("");
   const [confirmBlock, setConfirmBlock] = useState(false);
+  const [confirmUnblock, setConfirmUnblock] = useState(false);
   const [showRequestMenu, setShowRequestMenu] = useState(false);
   const [fixture, setFixture] = useState<DevelopmentConversationFixture | null>(null);
-  const [conversationLoad, setConversationLoad] = useState<ConversationLoad | null>(null);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
-  const [messageState, setMessageState] = useState<"loading" | "ready" | "error">("loading");
-  const [messageError, setMessageError] = useState("");
-  const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [typingState, setTypingState] = useState<{ conversationId: string | null; users: string[] }>({ conversationId: null, users: [] });
-  const [peerPresence, setPeerPresence] = useState<{ conversationId: string | null; online: boolean | null; lastSeenAt: string | null }>({ conversationId: null, online: null, lastSeenAt: null });
+  const [typingState, setTypingState] = useState<{ conversationId: string | null; users: string[] }>({
+    conversationId: null,
+    users: [],
+  });
+  const [peerPresence, setPeerPresence] = useState<{
+    conversationId: string | null;
+    online: boolean | null;
+    lastSeenAt: string | null;
+  }>({ conversationId: null, online: null, lastSeenAt: null });
   const [presenceNow, setPresenceNow] = useState(() => Date.now());
+
+  const userId = user?.id ?? null;
+  const isDevelopmentFixture =
+    process.env.NODE_ENV === "development" && developmentFixtureIds.includes(params.id);
+  const cachedEntry = !isDevelopmentFixture && userId !== null ? cachedConversations[params.id] : undefined;
+  const activeConversationId =
+    !isDevelopmentFixture && cachedEntry?.status === "ready" && cachedEntry.data
+      ? String(cachedEntry.data.id)
+      : null;
+  const realtimeAllowed =
+    cachedEntry?.data?.type === "group" || cachedEntry?.data?.message_request_status === "accepted";
+
   const activeConversationIdRef = useRef<string | null>(null);
-  const activeUserIdRef = useRef<number | null>(null);
-  const messagesRef = useRef<ConversationMessage[]>([]);
-  const olderCursor = useRef<number | null>(null);
+  const routeIdRef = useRef(params.id);
+  const activeUserIdRef = useRef<number | null>(userId);
+  const currentDataRef = useRef<ConversationApiItem | undefined>(cachedEntry?.data);
+  const realtimeAllowedRef = useRef<boolean>(Boolean(realtimeAllowed));
+  const cachedRef = useRef<Record<string, CachedConversationEntry>>(cachedConversations);
+  const sidebarListRef = useRef(conversations);
   const olderRequest = useRef(false);
   const sendRequests = useRef(new Set<string>());
   const requestActionInFlight = useRef(false);
@@ -126,30 +126,56 @@ export default function ConversationRoute() {
   const receiptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingExpiry = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
-  const sendRealtime = useCallback((type: "typing.start" | "typing.stop" | "presence.subscribe", conversationId: number) => {
-    window.dispatchEvent(new CustomEvent("signal:send-realtime", {
-      detail: { type, conversation_id: conversationId },
-    }));
-  }, []);
+  useEffect(() => {
+    routeIdRef.current = params.id;
+    activeConversationIdRef.current = activeConversationId;
+    activeUserIdRef.current = userId;
+    currentDataRef.current = cachedEntry?.data;
+    realtimeAllowedRef.current = Boolean(realtimeAllowed);
+    cachedRef.current = cachedConversations;
+    sidebarListRef.current = conversations;
+  }, [
+    activeConversationId,
+    cachedConversations,
+    cachedEntry?.data,
+    conversations,
+    params.id,
+    realtimeAllowed,
+    userId,
+  ]);
+
+  const sendRealtime = useCallback(
+    (type: "typing.start" | "typing.stop" | "presence.subscribe", conversationId: number) => {
+      window.dispatchEvent(
+        new CustomEvent("signal:send-realtime", {
+          detail: { type, conversation_id: conversationId },
+        }),
+      );
+    },
+    [],
+  );
 
   const flushReceipts = useCallback(async () => {
     const pending = receiptQueue.current;
     receiptQueue.current = new Map();
     receiptTimer.current = null;
-    if (!user || activeUserIdRef.current !== user.id) return;
+    if (userId === null || activeUserIdRef.current !== userId) return;
     try {
       const csrf = await getCsrfToken();
       for (const [conversationId, statuses] of pending) {
-        for (const status of ["delivered", "read"] as const) {
-          const messageIds = [...(statuses.get(status) ?? [])];
+        for (const receiptStatus of ["delivered", "read"] as const) {
+          const messageIds = [...(statuses.get(receiptStatus) ?? [])];
           for (let offset = 0; offset < messageIds.length; offset += 100) {
-            if (activeUserIdRef.current !== user.id) return;
+            if (activeUserIdRef.current !== userId) return;
             const response = await fetch(`/api/v1/conversations/${conversationId}/receipts`, {
               method: "POST",
               headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-              body: JSON.stringify({ status, message_ids: messageIds.slice(offset, offset + 100) }),
+              body: JSON.stringify({ status: receiptStatus, message_ids: messageIds.slice(offset, offset + 100) }),
             });
-            if (response.status === 401) { void refreshSession(); return; }
+            if (response.status === 401) {
+              void refreshSession();
+              return;
+            }
             if (!response.ok) throw new Error("Receipt acknowledgment failed.");
             emitSidebarRefresh();
           }
@@ -158,30 +184,31 @@ export default function ConversationRoute() {
     } catch {
       // Reconnection synchronization and visible-message observation can retry.
     }
-  }, [getCsrfToken, refreshSession, user]);
+  }, [getCsrfToken, refreshSession, userId]);
 
-  const queueReceipt = useCallback((conversationId: number, status: "delivered" | "read", messageId: string) => {
-    const numericId = Number(messageId);
-    if (!Number.isSafeInteger(conversationId) || conversationId <= 0 ||
-        !Number.isSafeInteger(numericId) || numericId <= 0) return;
-    const statuses = receiptQueue.current.get(conversationId) ?? new Map<"delivered" | "read", Set<number>>();
-    const ids = statuses.get(status) ?? new Set<number>();
-    ids.add(numericId);
-    statuses.set(status, ids);
-    receiptQueue.current.set(conversationId, statuses);
-    if (!receiptTimer.current) receiptTimer.current = setTimeout(() => void flushReceipts(), 120);
-  }, [flushReceipts]);
-
-  const replaceMessages = useCallback((next: ConversationMessage[]) => {
-    messagesRef.current = next;
-    setMessages(next);
-  }, []);
-
-  const mergeIntoMessages = useCallback((incoming: ConversationMessage[]) => {
-    const next = mergeMessages(messagesRef.current, incoming);
-    messagesRef.current = next;
-    setMessages(next);
-  }, []);
+  const queueReceipt = useCallback(
+    (conversationId: number, receiptStatus: "delivered" | "read", messageId: string) => {
+      const numericId = Number(messageId);
+      if (
+        !Number.isSafeInteger(conversationId) ||
+        conversationId <= 0 ||
+        !Number.isSafeInteger(numericId) ||
+        numericId <= 0
+      ) {
+        return;
+      }
+      const statuses =
+        receiptQueue.current.get(conversationId) ?? new Map<"delivered" | "read", Set<number>>();
+      const ids = statuses.get(receiptStatus) ?? new Set<number>();
+      ids.add(numericId);
+      statuses.set(receiptStatus, ids);
+      receiptQueue.current.set(conversationId, statuses);
+      if (!receiptTimer.current) {
+        receiptTimer.current = setTimeout(() => void flushReceipts(), 120);
+      }
+    },
+    [flushReceipts],
+  );
 
   useEffect(() => {
     if (process.env.NODE_ENV !== "development" || !developmentFixtureIds.includes(params.id)) return;
@@ -189,123 +216,257 @@ export default function ConversationRoute() {
     void import("./fixtures/development-conversations").then((module) => {
       if (active) setFixture(module.developmentConversationFixtures[params.id] ?? null);
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [params.id]);
 
-  const loadConversation = useCallback(async (id: string, isActive: () => boolean = () => true) => {
-    try {
-      const response = await fetch(`/api/v1/conversations/${id}`, { cache: "no-store" });
-      if (response.status === 404) {
-        if (isActive()) setConversationLoad({ id, status: "missing" });
+  const loadConversation = useCallback(
+    async (id: string, isActive: () => boolean = () => true) => {
+      try {
+        const response = await fetch(`/api/v1/conversations/${id}`, { cache: "no-store" });
+        if (response.status === 404) {
+          if (isActive()) {
+            upsertConversationMeta(id, "missing");
+            void refreshConversations();
+          }
+          return;
+        }
+        if (response.status === 401) {
+          void refreshSession();
+          throw new Error("Session expired.");
+        }
+        if (!response.ok) throw new Error("Unable to load this conversation.");
+        const data = (await response.json()) as ConversationApiItem;
+        if (isActive()) upsertConversationMeta(id, "ready", data);
+      } catch {
+        if (isActive()) upsertConversationMeta(id, "error");
+      }
+    },
+    [refreshConversations, refreshSession, upsertConversationMeta],
+  );
+
+  const loadMessages = useCallback(
+    async (id: string, isActive: () => boolean = () => true) => {
+      const currentUid = activeUserIdRef.current;
+      if (currentUid === null) return;
+      try {
+        const response = await fetch(`/api/v1/conversations/${id}/messages?limit=50`, {
+          cache: "no-store",
+        });
+        if (response.status === 401) {
+          void refreshSession();
+          throw new Error("Your session has expired.");
+        }
+        if (response.status === 404) {
+          if (isActive()) {
+            invalidateCachedConversation(id);
+            upsertConversationMeta(id, "missing");
+          }
+          return;
+        }
+        if (!response.ok) throw new Error("Unable to load messages. Try again.");
+        const page = (await response.json()) as MessagePageApiItem;
+        if (!isActive() || activeUserIdRef.current !== currentUid) return;
+        for (const message of page.messages) {
+          if (message.sender_id !== currentUid) {
+            queueReceipt(message.conversation_id, "delivered", String(message.id));
+          }
+        }
+        const incoming = page.messages.map((message) => toChatMessage(message, currentUid));
+        upsertConversationMessages(id, (previous) => {
+          const pending = (previous?.messages ?? []).filter((item) => item.id.startsWith("pending:"));
+          return {
+            messages: mergeMessages(pending, incoming),
+            messagesLoaded: true,
+            messagesError: "",
+            hasMoreOlder: page.has_more,
+            olderCursor: page.next_before_id,
+            needsFullSync: false,
+          };
+        });
+      } catch (cause) {
+        if (!isActive()) return;
+        const messageText =
+          cause instanceof Error ? cause.message : "Unable to load messages. Try again.";
+        upsertConversationMessages(id, (previous) => {
+          if (previous?.messagesLoaded) return previous;
+          return {
+            messages: previous?.messages ?? [],
+            messagesLoaded: false,
+            messagesError: messageText,
+            hasMoreOlder: previous?.hasMoreOlder ?? false,
+            olderCursor: previous?.olderCursor ?? null,
+          };
+        });
+      }
+    },
+    [invalidateCachedConversation, queueReceipt, refreshSession, upsertConversationMessages, upsertConversationMeta],
+  );
+
+  const synchronizeMessages = useCallback(
+    async (
+      targetId?: string,
+      isActive?: () => boolean,
+      options: { includeMetadata?: boolean } = { includeMetadata: true },
+    ) => {
+      const id = targetId ?? activeConversationIdRef.current;
+      const currentUid = activeUserIdRef.current;
+      if (!id || currentUid === null) return;
+      const checkActive =
+        isActive ?? (() => activeConversationIdRef.current === id && activeUserIdRef.current === currentUid);
+
+      const entry = cachedRef.current[id];
+      if (!entry || entry.userId !== currentUid || !entry.messagesLoaded || entry.needsFullSync) {
+        if (options.includeMetadata) {
+          await loadConversation(id, checkActive);
+        }
+        await loadMessages(id, checkActive);
+        emitSidebarRefresh();
         return;
       }
-      if (response.status === 401) {
-        void refreshSession();
-        throw new Error("Session expired.");
+
+      let cursor = entry.messages.reduce((latest, message) => {
+        const idValue = Number(message.id);
+        return Number.isSafeInteger(idValue) ? Math.max(latest, idValue) : latest;
+      }, 0);
+      let more = true;
+      while (more) {
+        const response = await fetch(`/api/v1/conversations/${id}/messages?after_id=${cursor}&limit=100`, {
+          cache: "no-store",
+        });
+        if (response.status === 401) {
+          void refreshSession();
+          return;
+        }
+        if (response.status === 404) {
+          invalidateCachedConversation(id);
+          upsertConversationMeta(id, "missing");
+          emitSidebarRefresh();
+          return;
+        }
+        if (!response.ok) return;
+        const page = (await response.json()) as MessagePageApiItem;
+        if (!checkActive()) return;
+        for (const message of page.messages) {
+          if (message.sender_id !== currentUid) {
+            queueReceipt(message.conversation_id, "delivered", String(message.id));
+          }
+        }
+        if (page.messages.length > 0) {
+          const mapped = page.messages.map((message) => toChatMessage(message, currentUid));
+          upsertConversationMessages(id, (previous) => ({
+            messages: mergeMessages(previous?.messages ?? [], mapped),
+            messagesLoaded: true,
+            messagesError: "",
+            hasMoreOlder: previous?.hasMoreOlder ?? false,
+            olderCursor: previous?.olderCursor ?? null,
+            needsFullSync: false,
+          }));
+        }
+        if (!page.has_more || page.next_after_id === null) more = false;
+        else cursor = page.next_after_id;
       }
-      if (!response.ok) throw new Error("Unable to load this conversation.");
-      const data = await response.json() as ConversationApi;
-      if (isActive()) setConversationLoad({ id, status: "ready", data });
-    } catch {
-      if (isActive()) setConversationLoad({ id, status: "error" });
-    }
-  }, [refreshSession]);
+      if (options.includeMetadata) {
+        await loadConversation(id, checkActive);
+      }
+      emitSidebarRefresh();
+    },
+    [
+      invalidateCachedConversation,
+      loadConversation,
+      loadMessages,
+      queueReceipt,
+      refreshSession,
+      upsertConversationMessages,
+      upsertConversationMeta,
+    ],
+  );
 
   useEffect(() => {
-    const isDevelopmentFixture = process.env.NODE_ENV === "development" && developmentFixtureIds.includes(params.id);
-    if (isDevelopmentFixture || status !== "authenticated" || !user) return;
+    if (isDevelopmentFixture || status !== "authenticated" || userId === null) return;
     if (!/^[1-9][0-9]*$/.test(params.id)) return;
     let active = true;
-    const timer = window.setTimeout(() => void loadConversation(params.id, () => active), 0);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [loadConversation, params.id, status, user]);
+    const id = params.id;
+    const checkActive = () => active && routeIdRef.current === id && activeUserIdRef.current === userId;
+    const timer = window.setTimeout(() => {
+      olderRequest.current = false;
+      setLoadingOlder(false);
+      setRequestError("");
+      setConfirmBlock(false);
+      setConfirmUnblock(false);
+      setShowRequestMenu(false);
 
-  const isDevelopmentFixture = process.env.NODE_ENV === "development" && developmentFixtureIds.includes(params.id);
-  const currentLoad = conversationLoad?.id === params.id ? conversationLoad : null;
-  const activeConversationId = !isDevelopmentFixture && currentLoad?.status === "ready" && currentLoad.data
-    ? String(currentLoad.data.id)
-    : null;
-  const realtimeAllowed = currentLoad?.data?.type === "group" || currentLoad?.data?.message_request_status === "accepted";
+      const existing = cachedRef.current[id];
+      void loadConversation(id, checkActive);
+      if (existing && existing.userId === userId && existing.messagesLoaded && !existing.needsFullSync) {
+        void synchronizeMessages(id, checkActive, { includeMetadata: false });
+      } else {
+        void loadMessages(id, checkActive);
+      }
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isDevelopmentFixture, loadConversation, loadMessages, params.id, status, synchronizeMessages, userId]);
+
   const typingUsers = typingState.conversationId === activeConversationId ? typingState.users : [];
   const peerOnline = peerPresence.conversationId === activeConversationId ? peerPresence.online : null;
   const peerLastSeenAt = peerPresence.conversationId === activeConversationId ? peerPresence.lastSeenAt : null;
+
   useEffect(() => {
     if (peerOnline !== false || !peerLastSeenAt) return;
     const update = () => setPresenceNow(Date.now());
-    update();
+    const initial = window.setTimeout(update, 0);
     const timer = window.setInterval(update, 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
   }, [peerLastSeenAt, peerOnline]);
-  useEffect(() => {
-    activeConversationIdRef.current = activeConversationId;
-  }, [activeConversationId]);
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
-  }, [user?.id]);
-  const loadMessages = useCallback(async (id: string, isActive: () => boolean = () => true) => {
-    setMessageState("loading");
-    setMessageError("");
-    setHasMoreOlder(false);
-    olderCursor.current = null;
-    olderRequest.current = false;
-    replaceMessages([]);
-    try {
-      const response = await fetch(`/api/v1/conversations/${id}/messages?limit=50`, { cache: "no-store" });
-      if (response.status === 401) {
-        void refreshSession();
-        throw new Error("Your session has expired.");
-      }
-      if (!response.ok) throw new Error("Unable to load messages. Try again.");
-      const page = await response.json() as MessagePageApi;
-      if (!isActive()) return;
-      for (const message of page.messages) {
-        if (message.sender_id !== user?.id) queueReceipt(message.conversation_id, "delivered", String(message.id));
-      }
-      mergeIntoMessages(page.messages.map((message) => toChatMessage(message, user!.id)));
-      setHasMoreOlder(page.has_more);
-      olderCursor.current = page.next_before_id;
-      setMessageState("ready");
-    } catch (cause) {
-      if (isActive()) {
-        setMessageError(cause instanceof Error ? cause.message : "Unable to load messages. Try again.");
-        setMessageState("error");
-      }
-    }
-  }, [mergeIntoMessages, queueReceipt, refreshSession, replaceMessages, user]);
-
-  useEffect(() => {
-    if (status !== "authenticated" || !user || !activeConversationId) return;
-    let active = true;
-    const id = activeConversationId;
-    const timer = window.setTimeout(() => void loadMessages(id, () => active), 0);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [activeConversationId, loadMessages, status, user]);
 
   const loadOlder = useCallback(async () => {
     const id = activeConversationId;
-    const userId = user?.id;
-    const cursor = olderCursor.current;
-    if (!id || userId === undefined || cursor === null || olderRequest.current) return;
+    const cursor = cachedEntry?.olderCursor ?? null;
+    if (!id || userId === null || cursor === null || olderRequest.current) return;
     olderRequest.current = true;
     setLoadingOlder(true);
     try {
-      const response = await fetch(`/api/v1/conversations/${id}/messages?before_id=${cursor}&limit=50`, { cache: "no-store" });
+      const response = await fetch(`/api/v1/conversations/${id}/messages?before_id=${cursor}&limit=50`, {
+        cache: "no-store",
+      });
       if (response.status === 401) {
         void refreshSession();
         throw new Error("Your session has expired.");
       }
       if (!response.ok) throw new Error("Earlier messages could not be loaded.");
-      const page = await response.json() as MessagePageApi;
+      const page = (await response.json()) as MessagePageApiItem;
       if (activeConversationIdRef.current !== id || activeUserIdRef.current !== userId) return;
       for (const message of page.messages) {
-        if (message.sender_id !== userId) queueReceipt(message.conversation_id, "delivered", String(message.id));
+        if (message.sender_id !== userId) {
+          queueReceipt(message.conversation_id, "delivered", String(message.id));
+        }
       }
-      mergeIntoMessages(page.messages.map((message) => toChatMessage(message, userId)));
-      setHasMoreOlder(page.has_more);
-      olderCursor.current = page.next_before_id;
+      const mapped = page.messages.map((message) => toChatMessage(message, userId));
+      upsertConversationMessages(id, (previous) => ({
+        messages: mergeMessages(previous?.messages ?? [], mapped),
+        messagesLoaded: true,
+        messagesError: "",
+        hasMoreOlder: page.has_more,
+        olderCursor: page.next_before_id,
+      }));
     } catch (cause) {
       if (activeConversationIdRef.current === id && activeUserIdRef.current === userId) {
-        setMessageError(cause instanceof Error ? cause.message : "Earlier messages could not be loaded.");
+        const messageText =
+          cause instanceof Error ? cause.message : "Earlier messages could not be loaded.";
+        upsertConversationMessages(id, (previous) => ({
+          messages: previous?.messages ?? [],
+          messagesLoaded: previous?.messagesLoaded ?? false,
+          messagesError: messageText,
+          hasMoreOlder: previous?.hasMoreOlder ?? false,
+          olderCursor: previous?.olderCursor ?? null,
+        }));
       }
     } finally {
       olderRequest.current = false;
@@ -313,132 +474,148 @@ export default function ConversationRoute() {
         setLoadingOlder(false);
       }
     }
-  }, [activeConversationId, mergeIntoMessages, queueReceipt, refreshSession, user]);
-
-  const synchronizeMessages = useCallback(async () => {
-    const id = activeConversationId;
-    if (!id || !user) return;
-    let cursor = messagesRef.current.reduce((latest, message) => {
-      const idValue = Number(message.id);
-      return Number.isSafeInteger(idValue) ? Math.max(latest, idValue) : latest;
-    }, 0);
-    let more = true;
-    while (more) {
-      const response = await fetch(`/api/v1/conversations/${id}/messages?after_id=${cursor}&limit=100`, { cache: "no-store" });
-      if (response.status === 401) {
-        void refreshSession();
-        return;
-      }
-      if (!response.ok) return;
-      const page = await response.json() as MessagePageApi;
-      if (activeConversationIdRef.current !== id) return;
-      if (activeUserIdRef.current !== user.id) return;
-      for (const message of page.messages) {
-        if (message.sender_id !== user.id) queueReceipt(message.conversation_id, "delivered", String(message.id));
-      }
-      mergeIntoMessages(page.messages.map((message) => toChatMessage(message, user.id)));
-      if (!page.has_more || page.next_after_id === null) more = false;
-      else cursor = page.next_after_id;
-    }
-    await loadConversation(id, () =>
-      activeConversationIdRef.current === id && activeUserIdRef.current === user.id
-    );
-    emitSidebarRefresh();
-  }, [activeConversationId, loadConversation, mergeIntoMessages, queueReceipt, refreshSession, user]);
+  }, [activeConversationId, cachedEntry?.olderCursor, queueReceipt, refreshSession, upsertConversationMessages, userId]);
 
   useEffect(() => {
+    const clearSenderTyping = (convId: string, senderUserId: number) => {
+      const timer = typingExpiry.current.get(senderUserId);
+      if (timer) {
+        clearTimeout(timer);
+        typingExpiry.current.delete(senderUserId);
+      }
+      const participants =
+        currentDataRef.current?.participants ??
+        sidebarListRef.current.find((item) => String(item.id) === convId)?.participants;
+      const participant = participants?.find((item) => item.id === senderUserId);
+      const name = participant?.display_name || participant?.phone_number;
+      if (!name) return;
+      setTypingState((state) =>
+        state.conversationId === convId
+          ? { conversationId: convId, users: state.users.filter((item) => item !== name) }
+          : state,
+      );
+    };
+
     function onMessage(event: Event) {
-      const message = (event as CustomEvent<MessageApi>).detail;
-      if (!message || !user || activeUserIdRef.current !== user.id) return;
-      if (message.sender_id !== user.id) {
+      const message = (event as CustomEvent<MessageApiItem>).detail;
+      if (!message || userId === null || activeUserIdRef.current !== userId) return;
+      if (message.sender_id !== userId) {
         emitSidebarRefresh();
       }
-      if (String(message.conversation_id) !== activeConversationId) return;
-      mergeIntoMessages([toChatMessage(message, user.id)]);
-      void loadConversation(activeConversationId, () =>
-        activeConversationIdRef.current === activeConversationId &&
-        activeUserIdRef.current === user.id
+      const currentId = activeConversationIdRef.current;
+      if (!currentId || String(message.conversation_id) !== currentId) return;
+      clearSenderTyping(currentId, message.sender_id);
+      void loadConversation(
+        currentId,
+        () => activeConversationIdRef.current === currentId && activeUserIdRef.current === userId,
       );
     }
+
     function onConversationUpdated(event: Event) {
       const data = (event as CustomEvent<{ conversation_id: number }>).detail;
-      if (!data || String(data.conversation_id) !== activeConversationId ||
-          !user || activeUserIdRef.current !== user.id) return;
-      void loadConversation(activeConversationId, () =>
-        activeConversationIdRef.current === activeConversationId &&
-        activeUserIdRef.current === user.id
-      );
+      const currentId = activeConversationIdRef.current;
+      if (!data || !currentId || String(data.conversation_id) !== currentId || userId === null) {
+        return;
+      }
+      const checkActive = () =>
+        activeConversationIdRef.current === currentId && activeUserIdRef.current === userId;
+      void loadConversation(currentId, checkActive);
+      void loadMessages(currentId, checkActive);
     }
-    function onReceiptUpdated(event: Event) {
-      const receipt = (event as CustomEvent<ReceiptApi>).detail;
-      if (!receipt || String(receipt.conversation_id) !== activeConversationId ||
-          receipt.user_id === user?.id) return;
-      const status = receipt.read_at ? "read" : receipt.delivered_at ? "delivered" : "sent";
-      const current = messagesRef.current.find((message) => message.id === String(receipt.message_id));
-      if (!current || current.senderId !== user?.id) return;
-      mergeIntoMessages([{ ...current, status }]);
-    }
+
     function onTypingUpdated(event: Event) {
-      const typing = (event as CustomEvent<{ conversation_id: number; user_id: number; is_typing: boolean; expires_in: number }>).detail;
-      if (!typing || String(typing.conversation_id) !== activeConversationId ||
-          typing.user_id === user?.id || !realtimeAllowed) return;
-      const name = currentLoad?.data?.participants.find((participant) => participant.id === typing.user_id)?.display_name ||
-        currentLoad?.data?.participants.find((participant) => participant.id === typing.user_id)?.phone_number;
+      const typing = (
+        event as CustomEvent<{
+          conversation_id: number;
+          user_id: number;
+          is_typing: boolean;
+          expires_in: number;
+        }>
+      ).detail;
+      const currentId = activeConversationIdRef.current;
+      if (
+        !typing ||
+        !currentId ||
+        String(typing.conversation_id) !== currentId ||
+        typing.user_id === userId ||
+        !realtimeAllowedRef.current
+      ) {
+        return;
+      }
+      const participants =
+        currentDataRef.current?.participants ??
+        sidebarListRef.current.find((item) => String(item.id) === currentId)?.participants;
+      const participant = participants?.find((item) => item.id === typing.user_id);
+      const name = participant?.display_name || participant?.phone_number;
       if (!name) return;
       const existing = typingExpiry.current.get(typing.user_id);
       if (existing) clearTimeout(existing);
       if (!typing.is_typing) {
         typingExpiry.current.delete(typing.user_id);
         setTypingState((state) => ({
-          conversationId: activeConversationId,
-          users: (state.conversationId === activeConversationId ? state.users : [])
-            .filter((userName) => userName !== name),
+          conversationId: currentId,
+          users: (state.conversationId === currentId ? state.users : []).filter(
+            (userName) => userName !== name,
+          ),
         }));
         return;
       }
       setTypingState((state) => {
-        const users = state.conversationId === activeConversationId ? state.users : [];
-        return { conversationId: activeConversationId, users: users.includes(name) ? users : [...users, name] };
+        const users = state.conversationId === currentId ? state.users : [];
+        return { conversationId: currentId, users: users.includes(name) ? users : [...users, name] };
       });
-      typingExpiry.current.set(typing.user_id, setTimeout(() => {
-        typingExpiry.current.delete(typing.user_id);
-        setTypingState((state) => ({
-          conversationId: activeConversationId,
-          users: (state.conversationId === activeConversationId ? state.users : [])
-            .filter((userName) => userName !== name),
-        }));
-      }, Math.min(Math.max(typing.expires_in, 1), 10) * 1000));
+      typingExpiry.current.set(
+        typing.user_id,
+        setTimeout(() => {
+          typingExpiry.current.delete(typing.user_id);
+          setTypingState((state) => ({
+            conversationId: currentId,
+            users: (state.conversationId === currentId ? state.users : []).filter(
+              (userName) => userName !== name,
+            ),
+          }));
+        }, Math.min(Math.max(typing.expires_in, 1), 10) * 1000),
+      );
     }
+
     function onPresenceUpdated(event: Event) {
-      const presence = (event as CustomEvent<{ user_id: number; online: boolean; last_seen_at: string | null }>).detail;
-      const peerId = currentLoad?.data?.participants.find((participant) => participant.id !== user?.id)?.id;
-      if (!presence || !realtimeAllowed || presence.user_id !== peerId) return;
+      const presence = (
+        event as CustomEvent<{ user_id: number; online: boolean; last_seen_at: string | null }>
+      ).detail;
+      const currentId = activeConversationIdRef.current;
+      const peerId = currentDataRef.current?.participants.find((participant) => participant.id !== userId)?.id;
+      if (!presence || !currentId || !realtimeAllowedRef.current || presence.user_id !== peerId) return;
       setPeerPresence({
-        conversationId: activeConversationId,
+        conversationId: currentId,
         online: presence.online,
         lastSeenAt: presence.last_seen_at,
       });
     }
+
     function onConnected() {
-      if (activeConversationId && realtimeAllowed) {
-        sendRealtime("presence.subscribe", Number(activeConversationId));
+      const currentId = activeConversationIdRef.current;
+      if (currentId && realtimeAllowedRef.current) {
+        sendRealtime("presence.subscribe", Number(currentId));
       }
       void synchronizeMessages();
     }
+
     function onDisconnected() {
       setTypingState({ conversationId: null, users: [] });
       for (const timer of typingExpiry.current.values()) clearTimeout(timer);
       typingExpiry.current.clear();
       setPeerPresence({ conversationId: null, online: null, lastSeenAt: null });
     }
+
     const onProfileUpdated = () => {
-      if (activeConversationId) {
-        void loadConversation(activeConversationId);
+      const currentId = activeConversationIdRef.current;
+      if (currentId) {
+        void loadConversation(currentId);
       }
     };
+
     window.addEventListener("signal:message-created", onMessage);
     window.addEventListener("signal:conversation-updated", onConversationUpdated);
-    window.addEventListener("signal:receipt-updated", onReceiptUpdated);
     window.addEventListener("signal:typing-updated", onTypingUpdated);
     window.addEventListener("signal:presence-updated", onPresenceUpdated);
     window.addEventListener("signal:message-socket-connected", onConnected);
@@ -447,14 +624,13 @@ export default function ConversationRoute() {
     return () => {
       window.removeEventListener("signal:message-created", onMessage);
       window.removeEventListener("signal:conversation-updated", onConversationUpdated);
-      window.removeEventListener("signal:receipt-updated", onReceiptUpdated);
       window.removeEventListener("signal:typing-updated", onTypingUpdated);
       window.removeEventListener("signal:presence-updated", onPresenceUpdated);
       window.removeEventListener("signal:message-socket-connected", onConnected);
       window.removeEventListener("signal:message-socket-disconnected", onDisconnected);
       window.removeEventListener("signal:profile-updated", onProfileUpdated);
     };
-  }, [activeConversationId, currentLoad?.data, loadConversation, mergeIntoMessages, queueReceipt, realtimeAllowed, sendRealtime, synchronizeMessages, user]);
+  }, [loadConversation, loadMessages, sendRealtime, synchronizeMessages, userId]);
 
   useEffect(() => {
     const expiryTimers = typingExpiry.current;
@@ -467,175 +643,294 @@ export default function ConversationRoute() {
       for (const timer of expiryTimers.values()) clearTimeout(timer);
       expiryTimers.clear();
     };
-  }, [activeConversationId, realtimeAllowed, sendRealtime, user?.id]);
+  }, [activeConversationId, realtimeAllowed, sendRealtime, userId]);
 
-  const handleTyping = useCallback((typing: boolean) => {
-    if (!activeConversationId || !realtimeAllowed) return;
-    sendRealtime(typing ? "typing.start" : "typing.stop", Number(activeConversationId));
-  }, [activeConversationId, realtimeAllowed, sendRealtime]);
+  const handleTyping = useCallback(
+    (typing: boolean) => {
+      if (!activeConversationId || !realtimeAllowed) return;
+      sendRealtime(typing ? "typing.start" : "typing.stop", Number(activeConversationId));
+    },
+    [activeConversationId, realtimeAllowed, sendRealtime],
+  );
 
-  const markMessageViewed = useCallback((messageId: string) => {
-    if (realtimeAllowed && document.visibilityState === "visible") {
-      queueReceipt(Number(activeConversationId), "read", messageId);
-    }
-  }, [activeConversationId, queueReceipt, realtimeAllowed]);
-
-  const sendMessage = useCallback(async (content: string, clientMessageId: string) => {
-    const id = activeConversationId;
-    if (!id || !user || sendRequests.current.has(clientMessageId)) return "A message request is already in progress.";
-    if (realtimeAllowed) sendRealtime("typing.stop", Number(id));
-    sendRequests.current.add(clientMessageId);
-    const optimistic: ConversationMessage = {
-      id: `pending:${clientMessageId}`,
-      senderId: user.id,
-      senderName: user.display_name || user.phone_number,
-      senderAvatarUrl: user.avatar_url,
-      text: content,
-      createdAt: new Date().toISOString(),
-      status: "sending",
-      clientMessageId,
-    };
-    mergeIntoMessages([optimistic]);
-    try {
-      const csrf = await getCsrfToken();
-      const response = await fetch(`/api/v1/conversations/${id}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ client_message_id: clientMessageId, content }),
-      });
-      if (response.status === 401) {
-        void refreshSession();
-        return "Your session expired. Sign in again before sending.";
+  const markMessageViewed = useCallback(
+    (messageId: string) => {
+      if (activeConversationId && realtimeAllowed && document.visibilityState === "visible") {
+        queueReceipt(Number(activeConversationId), "read", messageId);
       }
-      if (response.status === 403) {
-        const body = await response.json().catch(() => null) as { detail?: string } | null;
-        if (body?.detail?.toLowerCase().includes("blocked")) {
-          void loadConversation(id, () => activeConversationIdRef.current === id);
-          return "This conversation is blocked.";
+    },
+    [activeConversationId, queueReceipt, realtimeAllowed],
+  );
+
+  const sendMessage = useCallback(
+    async (content: string, clientMessageId: string) => {
+      const id = activeConversationId;
+      if (!id || !user || sendRequests.current.has(clientMessageId)) {
+        return "A message request is already in progress.";
+      }
+      if (realtimeAllowed) sendRealtime("typing.stop", Number(id));
+      sendRequests.current.add(clientMessageId);
+      const optimistic: ConversationMessage = {
+        id: `pending:${clientMessageId}`,
+        senderId: user.id,
+        senderName: user.display_name || user.phone_number,
+        senderAvatarUrl: user.avatar_url,
+        text: content,
+        createdAt: new Date().toISOString(),
+        status: "sending",
+        clientMessageId,
+      };
+      upsertConversationMessages(id, (previous) => ({
+        messages: mergeMessages(previous?.messages ?? [], [optimistic]),
+        messagesLoaded: previous?.messagesLoaded ?? true,
+        messagesError: "",
+        hasMoreOlder: previous?.hasMoreOlder ?? false,
+        olderCursor: previous?.olderCursor ?? null,
+      }));
+      try {
+        const csrf = await getCsrfToken();
+        const response = await fetch(`/api/v1/conversations/${id}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({ client_message_id: clientMessageId, content }),
+        });
+        if (response.status === 401) {
+          void refreshSession();
+          return "Your session expired. Sign in again before sending.";
         }
-        if (body?.detail?.toLowerCase().includes("accept this message request")) {
-          void loadConversation(id, () => activeConversationIdRef.current === id);
-          return "Accept this message request before replying.";
+        if (response.status === 403) {
+          const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+          if (body?.detail?.toLowerCase().includes("blocked")) {
+            void loadConversation(id, () => activeConversationIdRef.current === id);
+            return "This conversation is blocked.";
+          }
+          if (body?.detail?.toLowerCase().includes("accept this message request")) {
+            void loadConversation(id, () => activeConversationIdRef.current === id);
+            return "Accept this message request before replying.";
+          }
+          return "This send could not be verified. Refresh and try again.";
         }
-        return "This send could not be verified. Refresh and try again.";
+        if (response.status === 409) {
+          return "This message could not be retried safely. Edit it and send again.";
+        }
+        if (!response.ok) {
+          return response.status === 422
+            ? "The server rejected this message. Shorten it and try again."
+            : "Message was not saved. Check your connection and try again.";
+        }
+        const saved = (await response.json()) as MessageApiItem;
+        if (activeUserIdRef.current === user.id) {
+          upsertConversationMessages(id, (previous) => ({
+            messages: mergeMessages(previous?.messages ?? [], [toChatMessage(saved, user.id)]),
+            messagesLoaded: true,
+            messagesError: "",
+            hasMoreOlder: previous?.hasMoreOlder ?? false,
+            olderCursor: previous?.olderCursor ?? null,
+          }));
+        }
+        emitSidebarRefresh();
+        void loadConversation(
+          id,
+          () => activeConversationIdRef.current === id && activeUserIdRef.current === user.id,
+        );
+        return true;
+      } catch {
+        return "Message was not saved. Check your connection and try again.";
+      } finally {
+        sendRequests.current.delete(clientMessageId);
+        if (activeUserIdRef.current === user?.id) {
+          upsertConversationMessages(id, (previous) => {
+            if (!previous) {
+              return {
+                messages: [],
+                messagesLoaded: false,
+                messagesError: "",
+                hasMoreOlder: false,
+                olderCursor: null,
+              };
+            }
+            const failed = previous.messages.find((item) => item.id === `pending:${clientMessageId}`);
+            if (!failed) return previous;
+            return {
+              ...previous,
+              messages: mergeMessages(previous.messages, [{ ...failed, status: "failed" }]),
+            };
+          });
+        }
       }
-      if (response.status === 409) return "This message could not be retried safely. Edit it and send again.";
-      if (!response.ok) return response.status === 422
-        ? "The server rejected this message. Shorten it and try again."
-        : "Message was not saved. Check your connection and try again.";
-      const saved = await response.json() as MessageApi;
-      if (activeConversationIdRef.current === id && activeUserIdRef.current === user.id) {
-        mergeIntoMessages([toChatMessage(saved, user.id)]);
-      }
-      emitSidebarRefresh();
-      void loadConversation(id, () =>
-        activeConversationIdRef.current === id && activeUserIdRef.current === user.id
-      );
-      return true;
-    } catch {
-      return "Message was not saved. Check your connection and try again.";
-    } finally {
-      sendRequests.current.delete(clientMessageId);
-      if (activeConversationIdRef.current === id && activeUserIdRef.current === user?.id &&
-          messagesRef.current.some((message) => message.id === `pending:${clientMessageId}`)) {
-        mergeIntoMessages([{
-          ...messagesRef.current.find((message) => message.id === `pending:${clientMessageId}`)!,
-          status: "failed",
-        }]);
-      }
-    }
-  }, [activeConversationId, getCsrfToken, loadConversation, mergeIntoMessages, realtimeAllowed, refreshSession, sendRealtime, user]);
+    },
+    [
+      activeConversationId,
+      getCsrfToken,
+      loadConversation,
+      realtimeAllowed,
+      refreshSession,
+      sendRealtime,
+      upsertConversationMessages,
+      user,
+    ],
+  );
 
-  const performRequestAction = useCallback(async (action: "accept" | "block") => {
+  const performRequestAction = useCallback(
+    async (action: "accept" | "block") => {
+      const id = activeConversationId;
+      if (!id || userId === null || requestActionInFlight.current) return;
+      requestActionInFlight.current = true;
+      setRequestError("");
+      setRequestAction(action);
+      try {
+        const csrf = await getCsrfToken();
+        const response = await fetch(`/api/v1/conversations/${id}/request/${action}`, {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrf },
+        });
+        if (response.status === 401) {
+          void refreshSession();
+          throw new Error("Your session expired. Sign in again.");
+        }
+        if (!response.ok) {
+          const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+          throw new Error(
+            body?.detail ||
+              (response.status === 403
+                ? "This action could not be verified. Refresh and try again."
+                : "Unable to update this message request."),
+          );
+        }
+        const updated = (await response.json()) as ConversationApiItem;
+        setConfirmBlock(false);
+        upsertConversationMeta(id, "ready", updated);
+        emitSidebarRefresh();
+      } catch (cause) {
+        setRequestError(
+          cause instanceof Error ? cause.message : "Unable to update this message request.",
+        );
+      } finally {
+        requestActionInFlight.current = false;
+        setRequestAction(null);
+      }
+    },
+    [activeConversationId, getCsrfToken, refreshSession, upsertConversationMeta, userId],
+  );
+
+  const performUnblock = useCallback(async () => {
     const id = activeConversationId;
-    const userId = user?.id;
-    if (!id || userId === undefined || requestActionInFlight.current) return;
+    if (!id || userId === null || requestActionInFlight.current) return;
     requestActionInFlight.current = true;
     setRequestError("");
-    setRequestAction(action);
+    setRequestAction("unblock");
     try {
       const csrf = await getCsrfToken();
-      const response = await fetch(`/api/v1/conversations/${id}/request/${action}`, {
+      const response = await fetch(`/api/v1/conversations/${id}/unblock`, {
         method: "POST",
         headers: { "X-CSRF-Token": csrf },
       });
       if (response.status === 401) {
         void refreshSession();
-        throw new Error("Your session expired. Sign in again.");
+        throw new Error("Your session has expired. Sign in again.");
       }
       if (!response.ok) {
-        const body = await response.json().catch(() => null) as { detail?: string } | null;
-        throw new Error(body?.detail || (response.status === 403
-          ? "This action could not be verified. Refresh and try again."
-          : "Unable to update this message request."));
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to unblock this conversation.");
       }
-      setConfirmBlock(false);
-      await loadConversation(id, () =>
-        activeConversationIdRef.current === id && activeUserIdRef.current === userId
-      );
+      const updated = (await response.json()) as ConversationApiItem;
+      setConfirmUnblock(false);
+      upsertConversationMeta(id, "ready", updated);
       emitSidebarRefresh();
     } catch (cause) {
-      setRequestError(cause instanceof Error ? cause.message : "Unable to update this message request.");
+      setConfirmUnblock(false);
+      setRequestError(
+        cause instanceof Error ? cause.message : "Unable to unblock this conversation.",
+      );
     } finally {
       requestActionInFlight.current = false;
       setRequestAction(null);
     }
-  }, [activeConversationId, getCsrfToken, loadConversation, refreshSession, user]);
+  }, [activeConversationId, getCsrfToken, refreshSession, upsertConversationMeta, userId]);
 
-  if (status === "loading" || status === "unauthenticated" ||
-      (status === "authenticated" && (!user || !user.profile_complete))) {
-    return <RouteStatus>Loading…</RouteStatus>;
+  if (
+    status === "loading" ||
+    status === "unauthenticated" ||
+    (status === "authenticated" && (!user || !user.profile_complete))
+  ) {
+    return <WorkspaceStatus fullScreen>Loading…</WorkspaceStatus>;
   }
-  if (status === "error") return <RouteStatus error onRetry={() => void refreshSession()}>{error}</RouteStatus>;
-  if (!user) return <RouteStatus>Conversation unavailable.</RouteStatus>;
+  if (status === "error") {
+    return <WorkspaceStatus fullScreen error onRetry={() => void refreshSession()}>{error}</WorkspaceStatus>;
+  }
+  if (!user) return <WorkspaceStatus fullScreen>Conversation unavailable.</WorkspaceStatus>;
 
   const activeFixture = fixture?.conversation.id === params.id ? fixture : null;
-  if (!activeFixture && isDevelopmentFixture) return <RouteStatus>Loading conversation…</RouteStatus>;
-  if (!activeFixture && !/^[1-9][0-9]*$/.test(params.id)) return <RouteStatus>Conversation unavailable.</RouteStatus>;
-  if (!activeFixture && currentLoad?.status === "missing") return <RouteStatus>Conversation unavailable.</RouteStatus>;
-  if (!activeFixture && currentLoad?.status === "error") return <RouteStatus error onRetry={() => {
-    setConversationLoad(null);
-    void loadConversation(params.id);
-  }}>Unable to load this conversation.</RouteStatus>;
-  if (!activeFixture && (!currentLoad || currentLoad.status !== "ready" || !currentLoad.data)) return <RouteStatus>Loading conversation…</RouteStatus>;
+  if (!activeFixture && isDevelopmentFixture) {
+    return <WorkspaceStatus fullScreen>Loading conversation…</WorkspaceStatus>;
+  }
+  if (!activeFixture && !/^[1-9][0-9]*$/.test(params.id)) {
+    return <WorkspaceStatus>Conversation unavailable.</WorkspaceStatus>;
+  }
+  if (!activeFixture && cachedEntry?.status === "missing") {
+    return <WorkspaceStatus>Conversation unavailable.</WorkspaceStatus>;
+  }
+  if (!activeFixture && cachedEntry?.status === "error" && !cachedEntry.data) {
+    return (
+      <WorkspaceStatus
+        error
+        onRetry={() => {
+          invalidateCachedConversation(params.id);
+          void loadConversation(params.id);
+          void loadMessages(params.id);
+        }}
+      >
+        Unable to load this conversation.
+      </WorkspaceStatus>
+    );
+  }
+  if (!activeFixture && (!cachedEntry || cachedEntry.status !== "ready" || !cachedEntry.data)) {
+    return <WorkspaceStatus>Loading conversation…</WorkspaceStatus>;
+  }
 
-  const conversation = currentLoad?.data;
+  const conversation = cachedEntry?.data;
   const currentConversation = activeFixture
     ? activeFixture.conversation
     : {
-      id: String(conversation!.id),
-      name: conversation!.display_name,
-      avatarUrl: conversation!.avatar_url,
-      isGroup: conversation!.type === "group",
-      updatedAt: conversation!.updated_at,
-      statusText: conversation!.type === "direct"
-        ? presenceLabel(peerOnline, peerLastSeenAt, presenceNow)
-        : `${conversation!.member_count} members`,
-      phoneNumber: conversation!.type === "direct"
-        ? conversation!.participants.find((participant) => participant.id !== user.id)?.phone_number
-        : undefined,
-      members: conversation!.participants.map((participant) => ({
-        id: participant.id,
-        name: participant.display_name || participant.phone_number,
-        avatarUrl: participant.avatar_url,
-        role: participant.role,
-      })),
-      currentUserRole: conversation!.current_user_role,
-      messageRequestStatus: conversation!.message_request_status,
-      messageRequestDirection: conversation!.message_request_direction,
-      messageRequestBlockedByMe: conversation!.message_request_blocked_by_me,
-      messageRequestAcceptedAt: conversation!.message_request_accepted_at,
-    };
+        id: String(conversation!.id),
+        name: conversation!.display_name,
+        avatarUrl: conversation!.avatar_url,
+        isGroup: conversation!.type === "group",
+        updatedAt: conversation!.updated_at,
+        statusText:
+          conversation!.type === "direct"
+            ? presenceLabel(peerOnline, peerLastSeenAt, presenceNow)
+            : `${conversation!.member_count} members`,
+        phoneNumber:
+          conversation!.type === "direct"
+            ? conversation!.participants.find((participant) => participant.id !== user.id)?.phone_number
+            : undefined,
+        members: conversation!.participants.map((participant) => ({
+          id: participant.id,
+          name: participant.display_name || participant.phone_number,
+          avatarUrl: participant.avatar_url,
+          role: participant.role,
+        })),
+        currentUserRole: conversation!.current_user_role,
+        messageRequestStatus: conversation!.message_request_status,
+        messageRequestDirection: conversation!.message_request_direction,
+        messageRequestBlockedByMe: conversation!.message_request_blocked_by_me,
+        messageRequestAcceptedAt: conversation!.message_request_accepted_at,
+      };
 
-  const incomingRequest = !activeFixture && !currentConversation.isGroup &&
+  const incomingRequest =
+    !activeFixture &&
+    !currentConversation.isGroup &&
     currentConversation.messageRequestStatus === "pending" &&
     currentConversation.messageRequestDirection === "incoming";
   const requestProfile = incomingRequest ? (
     <section className="message-request-profile" aria-label="Message request details">
       <div className="message-request-avatar" aria-hidden="true">
-        {currentConversation.avatarUrl
-          ? <Image src={currentConversation.avatarUrl} alt="" width={80} height={80} unoptimized />
-          : currentConversation.name.slice(0, 1).toUpperCase()}
+        {currentConversation.avatarUrl ? (
+          <Image src={currentConversation.avatarUrl} alt="" width={80} height={80} unoptimized />
+        ) : (
+          currentConversation.name.slice(0, 1).toUpperCase()
+        )}
       </div>
       <h2>{currentConversation.name}</h2>
       <span className="message-request-unverified">Name not verified</span>
@@ -643,71 +938,141 @@ export default function ConversationRoute() {
     </section>
   ) : undefined;
 
-  const acceptedRequest = !activeFixture && !currentConversation.isGroup &&
+  const acceptedRequest =
+    !activeFixture &&
+    !currentConversation.isGroup &&
     currentConversation.messageRequestStatus === "accepted" &&
     !!currentConversation.messageRequestAcceptedAt;
-  const acceptanceEvent = acceptedRequest && currentConversation.messageRequestAcceptedAt
-    ? {
-      id: `request-accepted:${currentConversation.id}`,
-      createdAt: currentConversation.messageRequestAcceptedAt,
-      text: currentConversation.messageRequestDirection === "incoming"
-        ? `You accepted ${currentConversation.name}'s message request`
-        : `${currentConversation.name} accepted your message request`,
-    }
-    : undefined;
+  const acceptanceEvent =
+    acceptedRequest && currentConversation.messageRequestAcceptedAt
+      ? {
+          id: `request-accepted:${currentConversation.id}`,
+          createdAt: currentConversation.messageRequestAcceptedAt,
+          text:
+            currentConversation.messageRequestDirection === "incoming"
+              ? `You accepted ${currentConversation.name}'s message request`
+              : `${currentConversation.name} accepted your message request`,
+        }
+      : undefined;
   const blockedRequest = !activeFixture && currentConversation.messageRequestStatus === "blocked";
+  const messagesReady = Boolean(cachedEntry?.messagesLoaded);
+  const messageError = cachedEntry?.messagesError ?? "";
 
-  return (
-    <ChatFrame activeConversation>
+  const content = (
+    <>
       <div className="active-conversation">
         <ConversationHeader
           conversation={currentConversation}
           currentUserId={user.id}
           onConversationChanged={() => activeConversationId && void loadConversation(activeConversationId)}
-          onLeaveGroup={() => router.push("/chats")}
+          onLeaveGroup={() => {
+            if (activeConversationId) invalidateCachedConversation(activeConversationId);
+            router.push("/chats");
+          }}
           onBack={() => router.push("/chats")}
         />
         <MessageList
-          messages={activeFixture?.messages ?? messages}
+          conversationId={currentConversation.id}
+          messages={activeFixture?.messages ?? cachedEntry?.messages ?? []}
           currentUserId={activeFixture?.currentUserId ?? user.id}
           isGroup={currentConversation.isGroup}
           unreadAfterMessageId={activeFixture?.unreadAfterMessageId}
           typingUsers={activeFixture?.typingUsers ?? typingUsers}
           onMessageViewed={!activeFixture ? markMessageViewed : undefined}
-          hasMoreOlder={!activeFixture && hasMoreOlder}
+          hasMoreOlder={!activeFixture && Boolean(cachedEntry?.hasMoreOlder)}
           loadingOlder={loadingOlder}
           onLoadOlder={() => void loadOlder()}
-          loading={!activeFixture && messageState === "loading"}
+          loading={!activeFixture && !messagesReady && !messageError}
           error={!activeFixture ? messageError : ""}
           onRetry={() => activeConversationId && void loadMessages(activeConversationId)}
           intro={requestProfile}
           acceptanceEvent={acceptanceEvent}
         />
-        {incomingRequest && <section className="message-request-review" aria-labelledby="message-request-title">
-          <strong id="message-request-title">This person is not in your contacts</strong>
-          <p>If you accept, this person can message or call you.</p>
-          {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
-          <div className="message-request-actions">
-            <button type="button" className="message-request-block" onClick={() => setConfirmBlock(true)} disabled={!!requestAction}>Block</button>
-            <button type="button" className="message-request-report" onClick={() => setComingSoon("Report")}>Report</button>
-            <button type="button" className="message-request-accept" onClick={() => void performRequestAction("accept")} disabled={!!requestAction}>
-              {requestAction === "accept" ? "Accepting…" : "Accept"}
+        {incomingRequest && (
+          <section className="message-request-review" aria-labelledby="message-request-title">
+            <strong id="message-request-title">This person is not in your contacts</strong>
+            <p>If you accept, this person can message or call you.</p>
+            {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
+            <div className="message-request-actions">
+              <button
+                type="button"
+                className="message-request-block"
+                onClick={() => setConfirmBlock(true)}
+                disabled={!!requestAction}
+              >
+                Block
+              </button>
+              <button type="button" className="message-request-report" onClick={() => setComingSoon("Report")}>
+                Report
+              </button>
+              <button
+                type="button"
+                className="message-request-accept"
+                onClick={() => void performRequestAction("accept")}
+                disabled={!!requestAction}
+              >
+                {requestAction === "accept" ? "Accepting…" : "Accept"}
+              </button>
+            </div>
+          </section>
+        )}
+        {acceptedRequest && (
+          <div className="message-request-accepted" role="status">
+            <button
+              type="button"
+              aria-expanded={showRequestMenu}
+              onClick={() => setShowRequestMenu((open) => !open)}
+            >
+              Block or Report...
             </button>
+            {showRequestMenu && (
+              <div className="message-request-safety-actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRequestMenu(false);
+                    setConfirmBlock(true);
+                  }}
+                >
+                  Block
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRequestMenu(false);
+                    setComingSoon("Report");
+                  }}
+                >
+                  Report
+                </button>
+              </div>
+            )}
+            {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
           </div>
-        </section>}
-        {acceptedRequest && <div className="message-request-accepted" role="status">
-          <button type="button" aria-expanded={showRequestMenu} onClick={() => setShowRequestMenu((open) => !open)}>Block or Report...</button>
-          {showRequestMenu && <div className="message-request-safety-actions">
-            <button type="button" onClick={() => { setShowRequestMenu(false); setConfirmBlock(true); }}>Block</button>
-            <button type="button" onClick={() => { setShowRequestMenu(false); setComingSoon("Report"); }}>Report</button>
-          </div>}
-          {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
-        </div>}
-        {blockedRequest ? <div className="message-request-blocked" role="status">
-          {currentConversation.messageRequestBlockedByMe ? "You blocked this conversation." : "This conversation is blocked."}
-        </div> : incomingRequest ? null : (
+        )}
+        {blockedRequest ? (
+          <div className="message-request-blocked" role="status">
+            <span>
+              {currentConversation.messageRequestBlockedByMe
+                ? "You blocked this conversation."
+                : "This conversation is blocked."}
+            </span>
+            {currentConversation.messageRequestBlockedByMe && (
+              <button
+                type="button"
+                className="message-request-unblock"
+                onClick={() => setConfirmUnblock(true)}
+                disabled={!!requestAction}
+              >
+                {requestAction === "unblock" ? "Unblocking…" : "Unblock"}
+              </button>
+            )}
+            {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
+          </div>
+        ) : incomingRequest ? null : (
           <MessageComposer
-          disabled={activeFixture ? false : messageState !== "ready" || blockedRequest}
+            key={currentConversation.id}
+            disabled={activeFixture ? false : !messagesReady || blockedRequest}
             onSend={activeFixture ? async () => false : sendMessage}
             onTyping={!activeFixture && realtimeAllowed ? handleTyping : undefined}
             onEmoji={() => setComingSoon("Emoji picker")}
@@ -724,6 +1089,16 @@ export default function ConversationRoute() {
         onCancel={() => setConfirmBlock(false)}
         onConfirm={() => void performRequestAction("block")}
       />
-    </ChatFrame>
+      <ConfirmationDialog
+        open={confirmUnblock}
+        title={`Unblock ${currentConversation.name}?`}
+        description="Messages will be allowed again only if this conversation was already accepted; pending requests will remain pending until accepted."
+        confirmLabel={requestAction === "unblock" ? "Unblocking…" : "Unblock"}
+        onCancel={() => setConfirmUnblock(false)}
+        onConfirm={() => void performUnblock()}
+      />
+    </>
   );
+
+  return activeFixture ? <ChatFrame activeConversation>{content}</ChatFrame> : content;
 }

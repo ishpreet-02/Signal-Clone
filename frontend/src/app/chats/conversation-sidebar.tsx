@@ -5,19 +5,8 @@ import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import { useChatStore } from "./chat-store-provider";
 import ConversationRow, { type ConversationRowData } from "./conversation-row";
-
-type ConversationApiItem = {
-  id: number;
-  type: "direct" | "group";
-  display_name: string;
-  avatar_url: string | null;
-  latest_message: string | null;
-  latest_message_sender_id: number | null;
-  latest_activity_at: string;
-  unread_count: number;
-  participants: Array<{ id: number; display_name: string | null; phone_number: string }>;
-};
 
 type Contact = {
   id: number;
@@ -302,51 +291,28 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
 
 export default function ConversationSidebar() {
   const pathname = usePathname();
-  const { status, user, refreshSession } = useAuth();
-  const [conversations, setConversations] = useState<ConversationApiItem[]>([]);
-  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
-  const [error, setError] = useState("");
+  const { status, user } = useAuth();
+  const {
+    conversations,
+    conversationsState: loadState,
+    conversationsError: error,
+    refreshConversations,
+    prefetchConversation,
+  } = useChatStore();
   const [search, setSearch] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [composing, setComposing] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
 
-  const loadConversations = useCallback(async () => {
-    setLoadState("loading");
-    setError("");
-    try {
-      const response = await fetch("/api/v1/conversations", { cache: "no-store" });
-      if (response.status === 401) {
-        void refreshSession();
-        throw new Error("Your session has expired. Sign in again.");
-      }
-      if (!response.ok) throw new Error("Conversations are unavailable. Try again.");
-      const data: unknown = await response.json();
-      if (!Array.isArray(data)) throw new Error("Conversations are unavailable. Try again.");
-      setConversations(data as ConversationApiItem[]);
-      setLoadState("ready");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Conversations are unavailable. Try again.");
-      setLoadState("error");
-    }
-  }, [refreshSession]);
-
   useEffect(() => {
     if (status !== "authenticated") return;
-    const timer = window.setTimeout(() => void loadConversations(), 0);
-    const refresh = () => void loadConversations();
     const openCompose = () => setComposing(true);
-    window.addEventListener("signal:conversations-refresh", refresh);
-    window.addEventListener("signal:profile-updated", refresh);
     window.addEventListener("signal:open-compose", openCompose);
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("signal:conversations-refresh", refresh);
-      window.removeEventListener("signal:profile-updated", refresh);
       window.removeEventListener("signal:open-compose", openCompose);
     };
-  }, [loadConversations, status]);
+  }, [status]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -423,7 +389,7 @@ export default function ConversationSidebar() {
                   role="menuitem"
                   onClick={() => {
                     setMoreOpen(false);
-                    void loadConversations();
+                    void refreshConversations();
                   }}
                 >
                   Refresh chats
@@ -451,7 +417,7 @@ export default function ConversationSidebar() {
       </div>
       <div className="conversation-list" role="list" aria-label="Conversation list" aria-live="polite">
         {loadState === "loading" && <div className="conversation-empty" role="status"><strong>Loading chats…</strong></div>}
-        {loadState === "error" && <div className="conversation-empty" role="alert"><strong>{error}</strong><button type="button" className="sidebar-retry" onClick={() => void loadConversations()}>Try again</button></div>}
+        {loadState === "error" && <div className="conversation-empty" role="alert"><strong>{error}</strong><button type="button" className="sidebar-retry" onClick={() => void refreshConversations({ forceLoading: true })}>Try again</button></div>}
         {loadState === "ready" && conversations.length === 0 && <div className="conversation-empty" role="status"><strong>No chats</strong><span>Recent chats will appear here.</span></div>}
         {loadState === "ready" && conversations.length > 0 && visibleConversations.length === 0 && <div className="conversation-empty" role="status"><strong>{unreadOnly && !search.trim() ? "No unread chats" : "No matching chats"}</strong>{!(unreadOnly && !search.trim()) && <span>Try another search.</span>}</div>}
         {loadState === "ready" && visibleConversations.map((item) => {
@@ -467,7 +433,7 @@ export default function ConversationSidebar() {
             unreadCount: item.unread_count,
             selected: pathname === `/chats/${item.id}`,
           };
-          return <div role="listitem" key={item.id}><ConversationRow conversation={row} /></div>;
+          return <div role="listitem" key={item.id}><ConversationRow conversation={row} onPrefetch={() => prefetchConversation(String(item.id))} /></div>;
         })}
       </div>
       <div className="sidebar-footer"><span>Calls, Stories and linked devices</span><b>Coming Soon</b></div>

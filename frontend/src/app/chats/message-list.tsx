@@ -20,7 +20,8 @@ function dayLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" }).format(date);
 }
 
-export default function MessageList({ messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [], hasMoreOlder = false, loadingOlder = false, onLoadOlder, onMessageViewed, loading = false, error = "", onRetry, intro, acceptanceEvent }: {
+export default function MessageList({ conversationId, messages, currentUserId, isGroup, unreadAfterMessageId, typingUsers = [], hasMoreOlder = false, loadingOlder = false, onLoadOlder, onMessageViewed, loading = false, error = "", onRetry, intro, acceptanceEvent }: {
+  conversationId?: string;
   messages: ConversationMessage[];
   currentUserId: number | string;
   isGroup: boolean;
@@ -102,18 +103,28 @@ export default function MessageList({ messages, currentUserId, isGroup, unreadAf
     };
   }, [onMessageViewed]);
 
+  const previousConversationId = useRef<string | undefined>(conversationId);
+  const typingKey = typingUsers.join("\u0000");
+
   useLayoutEffect(() => {
     const element = listRef.current;
     if (!element) return;
+    if (previousConversationId.current !== conversationId) {
+      previousConversationId.current = conversationId;
+      nearBottom.current = true;
+      prepending.current = false;
+      previousCount.current = 0;
+      previousHeight.current = 0;
+    }
     if (prepending.current) {
       element.scrollTop += element.scrollHeight - previousHeight.current;
       prepending.current = false;
-    } else if ((previousCount.current === 0 && !hasIntro) || (previousCount.current > 0 && nearBottom.current)) {
+    } else if ((previousCount.current === 0 && !hasIntro) || nearBottom.current) {
       bottomRef.current?.scrollIntoView({ block: "end" });
     }
     previousHeight.current = element.scrollHeight;
     previousCount.current = messages.length;
-  }, [acceptanceEvent?.id, hasIntro, messages]);
+  }, [acceptanceEvent?.id, conversationId, hasIntro, messages, typingKey]);
 
   function onScroll() {
     const element = listRef.current;

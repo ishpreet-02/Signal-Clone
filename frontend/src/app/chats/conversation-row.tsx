@@ -12,9 +12,21 @@ export type ConversationRowData = {
   previewPrefix?: string;
 };
 
-export default function ConversationRow({ conversation }: { conversation: ConversationRowData }) {
+export default function ConversationRow({
+  conversation,
+  onPrefetch,
+}: {
+  conversation: ConversationRowData;
+  onPrefetch?: () => void;
+}) {
   return (
-    <Link href={`/chats/${conversation.id}`} className={`conversation-row${conversation.selected ? " is-selected" : ""}${conversation.unreadCount > 0 ? " has-unread" : ""}`} aria-current={conversation.selected ? "page" : undefined}>
+    <Link
+      href={`/chats/${conversation.id}`}
+      className={`conversation-row${conversation.selected ? " is-selected" : ""}${conversation.unreadCount > 0 ? " has-unread" : ""}`}
+      aria-current={conversation.selected ? "page" : undefined}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
+    >
       <span className="conversation-avatar">
         {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={48} height={48} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
       </span>
