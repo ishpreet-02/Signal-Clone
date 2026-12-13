@@ -1,11 +1,15 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
+import sqlalchemy as sa
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
+    String,
     Text,
     UniqueConstraint,
     Uuid,
@@ -25,7 +29,8 @@ class Message(Base):
             name="uq_messages_sender_client_id",
         ),
         CheckConstraint(
-            "length(trim(content)) BETWEEN 1 AND 10000",
+            "(has_attachment = 1 AND length(trim(content)) <= 10000) "
+            "OR (has_attachment = 0 AND length(trim(content)) BETWEEN 1 AND 10000)",
             name="valid_content_length",
         ),
         Index("ix_messages_conversation_history", "conversation_id", "id"),
@@ -46,12 +51,48 @@ class Message(Base):
         nullable=False,
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    has_attachment: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=sa.false(),
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=utc_now,
         nullable=False,
     )
     edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="valid_size_bytes"),
+        Index("ix_attachments_message_id", "message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_image: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=sa.false(),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=utc_now,
+        nullable=False,
+    )
 
 
 class MessageReceipt(Base):
