@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import { formatFileSize, getBackendHttpOrigin } from "./backend-origin";
 import { DialogFrame } from "./conversation-dialogs";
@@ -50,9 +50,11 @@ async function fetchAttachmentBlob(
 export default function AttachmentView({
   attachment,
   outgoing,
+  overlayMeta,
 }: {
   attachment: MessageAttachment;
   outgoing: boolean;
+  overlayMeta?: ReactNode;
 }) {
   const { getCsrfToken, refreshSession } = useAuth();
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -130,6 +132,9 @@ export default function AttachmentView({
                 className="message-attachment-image"
               />
             </button>
+            {overlayMeta && (
+              <div className="message-attachment-overlay-meta">{overlayMeta}</div>
+            )}
             <DialogFrame
               open={lightboxOpen}
               onClose={() => setLightboxOpen(false)}
@@ -172,10 +177,16 @@ export default function AttachmentView({
             </DialogFrame>
           </>
         ) : imageError ? (
-          <p className="message-attachment-error">{imageError}</p>
+          <div className="message-attachment-placeholder">
+            <p className="message-attachment-error">{imageError}</p>
+            {overlayMeta}
+          </div>
         ) : (
-          <div className="message-attachment-loading" role="status">
-            Loading photo…
+          <div className="message-attachment-placeholder">
+            <div className="message-attachment-loading" role="status">
+              Loading photo…
+            </div>
+            {overlayMeta}
           </div>
         )}
       </div>

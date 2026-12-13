@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import AvatarImage from "../avatar-image";
 import AttachmentView from "./attachment-view";
 import type { ConversationMessage, MessageDeliveryStatus } from "./conversation-types";
 
@@ -26,27 +26,51 @@ export default function MessageBubble({ message, outgoing, groupMessage = false 
   outgoing: boolean;
   groupMessage?: boolean;
 }) {
-  const summary = message.text.trim()
+  const hasText = message.text.trim().length > 0;
+  const isImageAttachment = Boolean(message.attachment?.isImage);
+  const isImageOnly = isImageAttachment && !hasText;
+  const summary = hasText
     ? message.text
     : message.attachment
       ? `Attachment: ${message.attachment.originalFilename}`
       : "";
+  const bubbleClass = [
+    "message-bubble",
+    outgoing ? "message-bubble-outgoing" : "message-bubble-incoming",
+    message.attachment ? "has-attachment" : "",
+    isImageAttachment ? "has-image-attachment" : "",
+    isImageOnly ? "is-image-only" : "",
+  ].filter(Boolean).join(" ");
+  const metaNode = (
+    <span className="message-meta">
+      <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
+      {outgoing && message.status && <span aria-label={message.status} title={message.status}><DeliveryMark status={message.status} /></span>}
+    </span>
+  );
   return (
     <article data-message-id={message.id} className={`message-row${outgoing ? " is-outgoing" : " is-incoming"}`} aria-label={`${outgoing ? "You" : message.senderName ?? "Incoming message"}: ${summary}`}>
       {!outgoing && groupMessage && <span className="message-sender-avatar" aria-hidden="true">
-        {message.senderAvatarUrl ? <Image src={message.senderAvatarUrl} alt="" width={28} height={28} /> : <span>{(message.senderName ?? "?").slice(0, 1).toUpperCase()}</span>}
+        <AvatarImage src={message.senderAvatarUrl} name={message.senderName ?? "?"} size={28} />
       </span>}
       <div className="message-column">
         {!outgoing && groupMessage && message.senderName && <span className="message-sender-name">{message.senderName}</span>}
-        <div className={`message-bubble${outgoing ? " message-bubble-outgoing" : " message-bubble-incoming"}${message.attachment ? " has-attachment" : ""}`}>
+        <div className={bubbleClass}>
           {message.attachment && (
-            <AttachmentView attachment={message.attachment} outgoing={outgoing} />
+            <AttachmentView
+              attachment={message.attachment}
+              outgoing={outgoing}
+              overlayMeta={isImageOnly ? metaNode : undefined}
+            />
           )}
-          {message.text.trim().length > 0 && <p>{message.text}</p>}
-          <span className="message-meta">
-            <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
-            {outgoing && message.status && <span aria-label={message.status} title={message.status}><DeliveryMark status={message.status} /></span>}
-          </span>
+          {hasText && (isImageAttachment ? (
+            <div className="message-image-caption">
+              <p>{message.text}</p>
+              {metaNode}
+            </div>
+          ) : (
+            <p>{message.text}</p>
+          ))}
+          {!isImageAttachment && metaNode}
         </div>
       </div>
     </article>
