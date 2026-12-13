@@ -459,9 +459,12 @@ async def _load_conversation_responses(
     ).all()
     participants: dict[int, list[User]] = defaultdict(list)
     roles: dict[int, dict[int, str]] = defaultdict(dict)
+    cleared_watermarks: dict[int, int | None] = {}
     for conversation_id, member, user in member_rows:
         participants[conversation_id].append(user)
         roles[conversation_id][user.id] = member.role
+        if user.id == current_user_id:
+            cleared_watermarks[conversation_id] = member.cleared_through_message_id
 
     ranked_messages = (
         select(
@@ -489,6 +492,10 @@ async def _load_conversation_responses(
             or_(
                 Conversation.type == "direct",
                 Message.created_at >= ConversationMember.joined_at,
+            ),
+            or_(
+                ConversationMember.cleared_through_message_id.is_(None),
+                Message.id > ConversationMember.cleared_through_message_id,
             ),
         )
         .subquery()
@@ -534,6 +541,10 @@ async def _load_conversation_responses(
                 or_(
                     Conversation.type == "direct",
                     Message.created_at >= ConversationMember.joined_at,
+                ),
+                or_(
+                    ConversationMember.cleared_through_message_id.is_(None),
+                    Message.id > ConversationMember.cleared_through_message_id,
                 ),
                 ~read_receipt_exists,
             )
@@ -605,6 +616,7 @@ async def _load_conversation_responses(
                     conversation.message_request_blocked_by_id == current_user_id
                 ),
                 message_request_accepted_at=conversation.message_request_accepted_at,
+                cleared_through_message_id=cleared_watermarks.get(conversation.id),
                 created_at=conversation.created_at,
                 updated_at=conversation.updated_at,
             )
@@ -810,6 +822,48 @@ async def unblock_conversation(
             return result, False
 
         raise ConversationOperationError(409, "This conversation is not blocked.")
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def clear_conversation(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+) -> ConversationResponse:
+    """Persist per-user clear-history message-ID watermark atomically."""
+    await _begin_write(session, auth)
+    try:
+        member = await session.scalar(
+            select(ConversationMember).where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id == auth.user.id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        if member is None:
+            raise ConversationOperationError(404, "Conversation not found.")
+
+        latest_message_id = await session.scalar(
+            select(func.max(Message.id)).where(
+                Message.conversation_id == conversation_id
+            )
+        )
+        if latest_message_id is not None and (
+            member.cleared_through_message_id is None
+            or latest_message_id > member.cleared_through_message_id
+        ):
+            member.cleared_through_message_id = latest_message_id
+
+        await session.commit()
+        result = await get_conversation(session, auth.user.id, conversation_id)
+        if result is None:
+            raise ConversationOperationError(404, "Conversation not found.")
+        return result
     except ConversationOperationError:
         await session.rollback()
         raise

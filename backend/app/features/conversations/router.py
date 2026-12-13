@@ -18,6 +18,7 @@ from app.features.conversations.schemas import (
 from app.features.conversations.service import (
     ConversationOperationError,
     add_group_members,
+    clear_conversation,
     create_group_conversation,
     create_or_get_direct_conversation,
     get_conversation,
@@ -184,6 +185,22 @@ async def post_unblock_conversation(
             tuple(participant.id for participant in result.participants),
             {"type": "conversation.updated", "data": {"conversation_id": result.id}},
         )
+    return result
+
+
+@router.post("/{conversation_id}/clear", response_model=ConversationResponse)
+async def post_clear_conversation(
+    conversation_id: int,
+    response: Response,
+    auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ConversationResponse:
+    response.headers["Cache-Control"] = "no-store"
+    result = await _group_error_call(clear_conversation, session, auth, conversation_id)
+    await connection_manager.broadcast(
+        (auth.user.id,),
+        {"type": "conversation.updated", "data": {"conversation_id": result.id}},
+    )
     return result
 
 

@@ -369,6 +369,8 @@ async def get_message_page(
     )
     if conversation.type == "group":
         query = query.where(Message.created_at >= member.joined_at)
+    if member.cleared_through_message_id is not None:
+        query = query.where(Message.id > member.cleared_through_message_id)
     if before_id is not None:
         rows = (
             await session.execute(

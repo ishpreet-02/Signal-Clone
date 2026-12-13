@@ -121,6 +121,7 @@ class ConversationResponse(BaseModel):
     message_request_direction: Literal["incoming", "outgoing"] | None
     message_request_blocked_by_me: bool
     message_request_accepted_at: datetime | None
+    cleared_through_message_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
