@@ -103,6 +103,7 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
   const [busy, setBusy] = useState(false);
   const [removeId, setRemoveId] = useState<number | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmUnblock, setConfirmUnblock] = useState(false);
   const isAdmin = conversation.currentUserRole === "admin";
   const currentIds = useMemo(() => new Set(conversation.members?.map((member) => Number(member.id)) ?? []), [conversation.members]);
   const availableContacts = useMemo(() => {
@@ -178,6 +179,34 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
     if (done) { setConfirmLeave(false); onClose(); onLeave?.(); }
   }
 
+  async function unblockDirect() {
+    setBusy(true);
+    setError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch(`/api/v1/conversations/${conversation.id}/unblock`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to unblock this conversation.");
+      }
+      setConfirmUnblock(false);
+      onChanged?.();
+      window.dispatchEvent(new CustomEvent("signal:conversation-updated", { detail: { conversation_id: Number(conversation.id) } }));
+      window.dispatchEvent(new Event("signal:conversations-refresh"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to unblock this conversation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
     <DialogFrame open={open} onClose={onClose} labelledBy={titleId} panelClass="conversation-info-panel">
@@ -203,6 +232,25 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
           <p className="conversation-safety-note">
             Messages are sent over this web client and persisted on the server. End-to-end Signal Protocol encryption and safety number verification are simulated placeholders and are not active.
           </p>
+          {conversation.messageRequestStatus === "blocked" && (
+            <div className="conversation-block-controls">
+              <p className="conversation-safety-note">
+                {conversation.messageRequestBlockedByMe
+                  ? "You blocked this conversation."
+                  : "This conversation is blocked by the other participant."}
+              </p>
+              {conversation.messageRequestBlockedByMe && (
+                <button
+                  type="button"
+                  className="settings-secondary-button"
+                  onClick={() => setConfirmUnblock(true)}
+                  disabled={busy}
+                >
+                  {busy ? "Unblocking…" : "Unblock"}
+                </button>
+              )}
+            </div>
+          )}
         </section>
       )}
       {conversation.isGroup && isAdmin && <section className="conversation-info-section group-admin-controls">
@@ -224,6 +272,14 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
     </DialogFrame>
     <ConfirmationDialog open={removeId !== null} title="Remove this member?" description="They will no longer see new group messages or group updates." confirmLabel={busy ? "Removing…" : "Remove"} onCancel={() => setRemoveId(null)} onConfirm={() => void removeMember()} />
     <ConfirmationDialog open={confirmLeave} title="Leave this group?" description="You will no longer receive messages from this group." confirmLabel={busy ? "Leaving…" : "Leave group"} onCancel={() => setConfirmLeave(false)} onConfirm={() => void leaveGroup()} />
+    <ConfirmationDialog
+      open={confirmUnblock}
+      title={`Unblock ${conversation.name}?`}
+      description="Messages will be allowed again only if this conversation was already accepted; pending requests will remain pending until accepted."
+      confirmLabel={busy ? "Unblocking…" : "Unblock"}
+      onCancel={() => setConfirmUnblock(false)}
+      onConfirm={() => void unblockDirect()}
+    />
     </>
   );
 }

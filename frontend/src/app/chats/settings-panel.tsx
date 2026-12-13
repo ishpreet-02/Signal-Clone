@@ -1,8 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import { useChatStore } from "./chat-store-provider";
 import { ComingSoonDialog, ConfirmationDialog, DialogFrame } from "./conversation-dialogs";
 
 export type SettingsCategory =
@@ -313,35 +314,60 @@ function AccountSection() {
 }
 
 function PrivacySection() {
-  const { refreshSession } = useAuth();
-  const [blocked, setBlocked] = useState<BlockedConversation[]>([]);
-  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const { getCsrfToken, refreshSession } = useAuth();
+  const {
+    conversations,
+    conversationsState: loadState,
+    refreshConversations,
+    invalidateCachedConversation,
+  } = useChatStore();
+  const [confirmTarget, setConfirmTarget] = useState<BlockedConversation | null>(null);
+  const [unblockingId, setUnblockingId] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const unblockInFlight = useRef(false);
 
-  useEffect(() => {
-    let active = true;
-    void fetch("/api/v1/conversations", { cache: "no-store" })
-      .then(async (response) => {
-        if (response.status === 401) {
-          void refreshSession();
-          throw new Error("Session expired.");
-        }
-        if (!response.ok) throw new Error("Unable to load conversations.");
-        const data: unknown = await response.json();
-        if (!Array.isArray(data)) throw new Error("Invalid response.");
-        if (!active) return;
-        const rows = (data as BlockedConversation[]).filter(
-          (item) => item.message_request_status === "blocked",
-        );
-        setBlocked(rows);
-        setLoadState("ready");
-      })
-      .catch(() => {
-        if (active) setLoadState("error");
+  const blocked = conversations.filter(
+    (item) => item.message_request_status === "blocked",
+  );
+
+  async function confirmUnblock() {
+    if (!confirmTarget || unblockInFlight.current) return;
+    const target = confirmTarget;
+    unblockInFlight.current = true;
+    setUnblockingId(target.id);
+    setFeedback(null);
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch(`/api/v1/conversations/${target.id}/unblock`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
       });
-    return () => {
-      active = false;
-    };
-  }, [refreshSession]);
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to unblock this conversation.");
+      }
+      invalidateCachedConversation(String(target.id));
+      await refreshConversations();
+      window.dispatchEvent(
+        new CustomEvent("signal:conversation-updated", { detail: { conversation_id: target.id } }),
+      );
+      setConfirmTarget(null);
+      setFeedback({ kind: "success", text: `Unblocked ${target.display_name}.` });
+    } catch (cause) {
+      setConfirmTarget(null);
+      setFeedback({
+        kind: "error",
+        text: cause instanceof Error ? cause.message : "Unable to unblock this conversation.",
+      });
+    } finally {
+      unblockInFlight.current = false;
+      setUnblockingId(null);
+    }
+  }
 
   return (
     <div className="settings-section-stack">
@@ -365,10 +391,25 @@ function PrivacySection() {
       <div className="settings-card">
         <div className="settings-card-header">
           <strong>Blocked conversations</strong>
-          <span>Blocked conversations cannot send or receive new messages. Unblocking is not yet supported.</span>
+          <span>Blocked conversations cannot send or receive new messages. You can unblock conversations you previously blocked.</span>
         </div>
+        {feedback && (
+          <p
+            className={`settings-feedback ${feedback.kind === "error" ? "is-error" : "is-success"}`}
+            role={feedback.kind === "error" ? "alert" : "status"}
+          >
+            {feedback.text}
+          </p>
+        )}
         {loadState === "loading" && <p className="settings-muted" role="status">Loading blocked list…</p>}
-        {loadState === "error" && <p className="settings-feedback is-error" role="alert">Unable to load blocked conversations.</p>}
+        {loadState === "error" && (
+          <div className="settings-blocked-error">
+            <p className="settings-feedback is-error" role="alert">Unable to load blocked conversations.</p>
+            <button type="button" className="settings-secondary-button" onClick={() => void refreshConversations({ forceLoading: true })}>
+              Try again
+            </button>
+          </div>
+        )}
         {loadState === "ready" && blocked.length === 0 && (
           <p className="settings-muted">No blocked conversations.</p>
         )}
@@ -376,8 +417,20 @@ function PrivacySection() {
           <ul className="settings-blocked-list">
             {blocked.map((item) => (
               <li key={item.id}>
-                <span>{item.display_name}</span>
-                <small>{item.message_request_blocked_by_me ? "Blocked by you" : "Blocked"}</small>
+                <div className="settings-blocked-meta">
+                  <strong>{item.display_name}</strong>
+                  <small>{item.message_request_blocked_by_me ? "Blocked by you" : "Blocked by other participant"}</small>
+                </div>
+                {item.message_request_blocked_by_me && (
+                  <button
+                    type="button"
+                    className="settings-secondary-button"
+                    onClick={() => setConfirmTarget(item)}
+                    disabled={unblockingId === item.id}
+                  >
+                    {unblockingId === item.id ? "Unblocking…" : "Unblock"}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -393,6 +446,15 @@ function PrivacySection() {
           </span>
         </div>
       </div>
+
+      <ConfirmationDialog
+        open={confirmTarget !== null}
+        title={confirmTarget ? `Unblock ${confirmTarget.display_name}?` : "Unblock conversation?"}
+        description="Messages will be allowed again only if this conversation was already accepted; pending requests will remain pending until accepted."
+        confirmLabel={unblockingId !== null ? "Unblocking…" : "Unblock"}
+        onCancel={() => setConfirmTarget(null)}
+        onConfirm={() => void confirmUnblock()}
+      />
     </div>
   );
 }
