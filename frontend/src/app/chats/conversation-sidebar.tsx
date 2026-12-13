@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import ConversationRow, { type ConversationRowData } from "./conversation-row";
 
@@ -309,6 +309,8 @@ export default function ConversationSidebar() {
   const [search, setSearch] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [composing, setComposing] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
 
   const loadConversations = useCallback(async () => {
     setLoadState("loading");
@@ -334,12 +336,35 @@ export default function ConversationSidebar() {
     if (status !== "authenticated") return;
     const timer = window.setTimeout(() => void loadConversations(), 0);
     const refresh = () => void loadConversations();
+    const openCompose = () => setComposing(true);
     window.addEventListener("signal:conversations-refresh", refresh);
+    window.addEventListener("signal:profile-updated", refresh);
+    window.addEventListener("signal:open-compose", openCompose);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("signal:conversations-refresh", refresh);
+      window.removeEventListener("signal:profile-updated", refresh);
+      window.removeEventListener("signal:open-compose", openCompose);
     };
   }, [loadConversations, status]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
 
   const visibleConversations = useMemo(() => conversations.filter((conversation) => {
     if (unreadOnly && conversation.unread_count === 0) return false;
@@ -360,7 +385,64 @@ export default function ConversationSidebar() {
         <h1>Chats</h1>
         <div className="sidebar-actions">
           <button type="button" aria-label="New message" title="New message" onClick={() => setComposing(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
-          <button type="button" aria-label="More chat options" disabled><span aria-hidden="true">•••</span></button>
+          <div className="sidebar-more-root" ref={moreRef}>
+            <button
+              type="button"
+              aria-label="More chat options"
+              title="More chat options"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((value) => !value)}
+            >
+              <span aria-hidden="true">•••</span>
+            </button>
+            {moreOpen && (
+              <div className="sidebar-dropdown" role="menu" aria-label="Chat options">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setComposing(true);
+                  }}
+                >
+                  New message
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setUnreadOnly((value) => !value);
+                  }}
+                >
+                  {unreadOnly ? "Show all chats" : "Unread chats"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void loadConversations();
+                  }}
+                >
+                  Refresh chats
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    window.dispatchEvent(
+                      new CustomEvent("signal:open-settings", { detail: { category: "profile" } }),
+                    );
+                  }}
+                >
+                  Settings
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
       <div className="chat-search-row">
