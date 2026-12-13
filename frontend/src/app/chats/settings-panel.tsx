@@ -1,10 +1,12 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import { useTheme, type ThemePreference } from "@/theme/theme-provider";
 import AvatarImage from "../avatar-image";
-import { resolveUserAvatarUrl, USER_AVATARS } from "../avatars";
+import AvatarUploadControls from "../avatar-upload-controls";
+import { uploadCustomAvatarFile, validateSelectedAvatarFile } from "../avatar-upload";
+import { isCustomUserAvatarUrl, resolveUserAvatarUrl, USER_AVATARS } from "../avatars";
 import { useChatStore } from "./chat-store-provider";
 import { ComingSoonDialog, ConfirmationDialog, DialogFrame } from "./conversation-dialogs";
 
@@ -59,25 +61,76 @@ function ProfileSection() {
   const storedAvatar = resolveUserAvatarUrl(user?.avatar_url);
   const [name, setName] = useState(user?.display_name ?? "");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(storedAvatar);
+  const [stagedFile, setStagedFile] = useState<{
+    file: File;
+    contentType: string;
+    previewUrl: string;
+  } | null>(null);
+  const [uploadError, setUploadError] = useState("");
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  function clearStagedPhoto() {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setStagedFile(null);
+    setUploadError("");
+  }
+
+  async function handleFileSelected(file: File) {
+    setUploadError("");
+    setError("");
+    const result = await validateSelectedAvatarFile(file);
+    if (!result.ok) {
+      setUploadError(result.error);
+      return;
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = result.previewUrl;
+    setStagedFile({
+      file,
+      contentType: result.contentType,
+      previewUrl: result.previewUrl,
+    });
+  }
 
   const currentName = user?.display_name?.trim() || user?.phone_number || "Account";
   const unchanged =
+    !stagedFile &&
     name.trim() === (user?.display_name ?? "").trim() &&
     avatarUrl === storedAvatar;
 
   function startEditing() {
+    clearStagedPhoto();
     setName(user?.display_name ?? "");
-    setAvatarUrl(storedAvatar && AVATARS.includes(storedAvatar) ? storedAvatar : null);
+    setAvatarUrl(
+      storedAvatar && (AVATARS.includes(storedAvatar) || isCustomUserAvatarUrl(storedAvatar))
+        ? storedAvatar
+        : null,
+    );
     setError("");
     setFeedback("");
     setEditing(true);
   }
 
   function cancelEditing() {
+    clearStagedPhoto();
     setName(user?.display_name ?? "");
     setAvatarUrl(storedAvatar);
     setError("");
@@ -95,49 +148,67 @@ function ProfileSection() {
     pending.current = true;
     setSaving(true);
     setError("");
+    setUploadError("");
     setFeedback("");
     try {
-      const csrf = await getCsrfToken();
-      const response = await fetch("/api/v1/users/me", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ display_name: trimmed, avatar_url: avatarUrl }),
-      });
-      if (response.status === 401) {
-        void refreshSession();
-        setError("Your session has expired. Please sign in again.");
-        return;
+      if (stagedFile) {
+        await uploadCustomAvatarFile({
+          file: stagedFile.file,
+          contentType: stagedFile.contentType,
+          displayName: trimmed,
+          getCsrfToken,
+          refreshSession,
+        });
+      } else {
+        const csrf = await getCsrfToken();
+        const response = await fetch("/api/v1/users/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({ display_name: trimmed, avatar_url: avatarUrl }),
+        });
+        if (response.status === 401) {
+          void refreshSession();
+          setError("Your session has expired. Please sign in again.");
+          return;
+        }
+        if (response.status === 403) {
+          setError("This request could not be verified. Refresh and try again.");
+          return;
+        }
+        if (!response.ok) {
+          setError(
+            response.status === 422
+              ? "Display name must contain 1 to 100 characters."
+              : "Unable to save your profile. Please try again.",
+          );
+          return;
+        }
       }
-      if (response.status === 403) {
-        setError("This request could not be verified. Refresh and try again.");
-        return;
-      }
-      if (!response.ok) {
-        setError(
-          response.status === 422
-            ? "Display name must contain 1 to 100 characters."
-            : "Unable to save your profile. Please try again.",
-        );
-        return;
-      }
+      clearStagedPhoto();
       await refreshSession();
       window.dispatchEvent(new Event("signal:conversations-refresh"));
       window.dispatchEvent(new Event("signal:profile-updated"));
       setEditing(false);
       setFeedback("Profile updated.");
-    } catch {
-      setError("Unable to save your profile. Check your connection and try again.");
+    } catch (cause) {
+      setError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : "Unable to save your profile. Check your connection and try again.",
+      );
     } finally {
       pending.current = false;
       setSaving(false);
     }
   }
 
+  const displayedAvatar = editing ? (stagedFile?.previewUrl ?? avatarUrl) : user?.avatar_url;
+
   return (
     <div className="settings-section-stack">
       <div className="settings-profile-card">
         <span className="settings-profile-avatar">
-          <AvatarImage src={editing ? avatarUrl : user?.avatar_url} name={currentName} size={68} />
+          <AvatarImage src={displayedAvatar} name={currentName} size={68} />
         </span>
         <div className="settings-profile-summary">
           <h3>{currentName}</h3>
@@ -173,26 +244,40 @@ function ProfileSection() {
           <div className="settings-avatar-block">
             <div className="settings-avatar-header">
               <span>Avatar</span>
-              {avatarUrl && (
+              {(stagedFile || avatarUrl) && (
                 <button
                   type="button"
                   className="settings-text-button"
-                  onClick={() => setAvatarUrl(null)}
+                  onClick={() => {
+                    clearStagedPhoto();
+                    setAvatarUrl(null);
+                  }}
                   disabled={saving}
                 >
                   Remove avatar
                 </button>
               )}
             </div>
+            <AvatarUploadControls
+              stagedPreviewUrl={stagedFile?.previewUrl ?? null}
+              stagedFilename={stagedFile?.file.name ?? null}
+              disabled={saving}
+              onFileSelected={handleFileSelected}
+              onCancelStaged={clearStagedPhoto}
+              uploadError={uploadError}
+            />
             <div className="settings-avatar-grid" role="group" aria-label="Choose profile avatar">
               {AVATARS.map((path, index) => (
                 <button
                   type="button"
                   key={path}
                   aria-label={`Avatar ${index + 1}`}
-                  aria-pressed={avatarUrl === path}
-                  className={avatarUrl === path ? "is-selected" : ""}
-                  onClick={() => setAvatarUrl(path)}
+                  aria-pressed={!stagedFile && avatarUrl === path}
+                  className={!stagedFile && avatarUrl === path ? "is-selected" : ""}
+                  onClick={() => {
+                    clearStagedPhoto();
+                    setAvatarUrl(path);
+                  }}
                   disabled={saving}
                 >
                   <AvatarImage src={path} name={`Avatar ${index + 1}`} size={44} />

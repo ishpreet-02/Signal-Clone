@@ -98,7 +98,11 @@
 .group-selected-chips { display: flex; flex: 1; flex-wrap: wrap; gap: 5px; padding-right: 8px; }
 .group-selected-chips button { padding: 4px 8px; border: 0; border-radius: 13px; background: #e9edfa; color: #344d90; font: inherit; font-size: 11px; cursor: pointer; }
 .group-create-details { padding: 20px 18px; }
-.group-create-preview { display: block; margin: 0 auto 18px; border-radius: 50%; background: #e8edf5; }
+.group-create-preview { display: block; width: 72px; height: 72px; object-fit: cover; margin: 0 auto 18px; border-radius: 50%; background: #e8edf5; }
+.group-avatar-header { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 8px; }
+.group-avatar-header p, .group-avatar-header span { margin: 0; color: #666b72; font-size: 13px; font-weight: 600; }
+.group-admin-controls .group-avatar-header { margin: 4px 0 0; }
+.group-avatar-subhead { margin: 10px 0 8px; color: #666b72; font-size: 12px; }
 .group-create-details > p { margin: 22px 0 10px; color: #666b72; font-size: 13px; }
 .group-create-selected-names { display: flex; flex-wrap: wrap; gap: 5px; }
 .group-create-selected-names span { padding: 5px 9px; border-radius: 13px; background: #f1f2f4; color: #555a62; font-size: 11px; }
@@ -152,7 +156,9 @@
 .conversation-menu-root, .sidebar-more-root { position: relative; }
 .conversation-dropdown, .sidebar-dropdown { position: absolute; z-index: 25; top: calc(100% + 5px); right: 0; display: flex; flex-direction: column; width: 224px; max-width: calc(100vw - 36px); box-sizing: border-box; padding: 6px; border: 1px solid #e0e1e4; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px #0002; }
 .conversation-dropdown [role="menuitem"], .sidebar-dropdown [role="menuitem"] { display: flex; align-items: center; width: 100%; box-sizing: border-box; height: auto; min-height: 38px; padding: 9px 12px; border: 0; border-radius: 5px; background: transparent; color: #292c31; font: inherit; font-size: 14px; font-weight: 400; line-height: 1.25; letter-spacing: normal; text-align: left; white-space: nowrap; cursor: pointer; }
-.conversation-dropdown [role="menuitem"]:hover, .conversation-dropdown [role="menuitem"]:focus-visible, .sidebar-dropdown [role="menuitem"]:hover, .sidebar-dropdown [role="menuitem"]:focus-visible { outline: 0; background: #f0f1f3; }
+.conversation-dropdown [role="menuitem"]:hover, .conversation-dropdown [role="menuitem"]:focus-visible, .sidebar-dropdown [role="menuitem"]:hover:not(:disabled), .sidebar-dropdown [role="menuitem"]:focus-visible:not(:disabled) { outline: 0; background: #f0f1f3; }
+.sidebar-dropdown [role="menuitem"]:disabled { opacity: .45; cursor: not-allowed; }
+.sidebar-status-banner { padding: 8px 16px; border-top: 1px solid #e6e9f0; }
 .message-list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; background: #fff; }
 .message-list-content { display: flex; flex-direction: column; gap: 8px; width: min(100%, 1000px); min-height: 100%; margin: 0 auto; padding: 24px 30px 18px; }
 .message-date-divider, .unread-message-divider { display: flex; align-items: center; justify-content: center; width: 100%; margin: 10px 0 12px; }
@@ -403,6 +409,27 @@
 .settings-avatar-grid button { width: 48px; height: 48px; padding: 2px; border: 2px solid transparent; border-radius: 50%; background: #f2f4f7; cursor: pointer; display: grid; place-items: center; overflow: hidden; }
 .settings-avatar-grid button.is-selected { border-color: #315dde; background: #e8efff; }
 .settings-avatar-grid img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; display: block; }
+.avatar-upload-area { display: grid; gap: 8px; margin-bottom: 4px; }
+.avatar-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.avatar-upload-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.avatar-upload-button { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px; border: 1px solid #d7dbe3; border-radius: 999px; background: #fff; color: #1b1b1f; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.avatar-upload-button:hover:not(:disabled) { background: #f5f7fa; border-color: #315dde; color: #315dde; }
+.avatar-upload-button:disabled { opacity: .55; cursor: not-allowed; }
+.avatar-upload-button svg { width: 16px; height: 16px; flex: none; }
+.avatar-upload-hint { font-size: 11px; color: #5c5f66; }
+.avatar-crop-preview-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #e2e5ec; border-radius: 12px; background: #f8f9fc; }
+.avatar-crop-frames { display: flex; align-items: center; gap: 6px; flex: none; }
+.avatar-crop-square { position: relative; width: 46px; height: 46px; border-radius: 6px; overflow: hidden; background: #e8edf7; }
+.avatar-crop-square img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar-crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0, 0, 0, .28); border: 1.5px solid #fff; pointer-events: none; }
+.avatar-crop-circle { width: 42px; height: 42px; border-radius: 50%; overflow: hidden; border: 1.5px solid #315dde; }
+.avatar-crop-circle img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar-crop-meta { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.avatar-crop-meta strong { font-size: 12px; font-weight: 600; color: #1b1b1f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-crop-meta span { font-size: 11px; color: #5c5f66; }
+.avatar-crop-cancel { border: 0; background: transparent; color: #b92c1e; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 4px 6px; flex: none; }
+.avatar-crop-cancel:hover { text-decoration: underline; }
+.avatar-upload-error { margin: 0; font-size: 12px; color: #b92c1e; }
 
 .settings-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .settings-primary-button { border: 0; border-radius: 10px; background: #315dde; color: #fff; padding: 8px 16px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -492,9 +519,10 @@
 :root[data-theme="dark"] .rail-popover button:hover,
 :root[data-theme="dark"] .conversation-dropdown [role="menuitem"]:hover,
 :root[data-theme="dark"] .conversation-dropdown [role="menuitem"]:focus-visible,
-:root[data-theme="dark"] .sidebar-dropdown [role="menuitem"]:hover,
-:root[data-theme="dark"] .sidebar-dropdown [role="menuitem"]:focus-visible,
+:root[data-theme="dark"] .sidebar-dropdown [role="menuitem"]:hover:not(:disabled),
+:root[data-theme="dark"] .sidebar-dropdown [role="menuitem"]:focus-visible:not(:disabled),
 :root[data-theme="dark"] .message-request-safety-actions button:hover { background: #30343e; }
+:root[data-theme="dark"] .sidebar-status-banner { border-top-color: #2e3854; }
 :root[data-theme="dark"] .rail-popover button.is-danger,
 :root[data-theme="dark"] .account-popover button.is-danger { color: #ff7a70; }
 
@@ -531,6 +559,9 @@
 :root[data-theme="dark"] .compose-contact-opening,
 :root[data-theme="dark"] .group-selection-footer,
 :root[data-theme="dark"] .group-create-details > p,
+:root[data-theme="dark"] .group-avatar-header p,
+:root[data-theme="dark"] .group-avatar-header span,
+:root[data-theme="dark"] .group-avatar-subhead,
 :root[data-theme="dark"] .group-member-name small,
 :root[data-theme="dark"] .group-no-contacts,
 :root[data-theme="dark"] .workspace-footer,
@@ -666,6 +697,14 @@
 :root[data-theme="dark"] .settings-profile-summary p { color: #9da3ae; }
 :root[data-theme="dark"] .settings-avatar-header { color: #eef1f5; }
 :root[data-theme="dark"] .settings-text-button { color: #8fb0ff; }
+:root[data-theme="dark"] .avatar-upload-button { border-color: #363a44; background: #262932; color: #eef1f5; }
+:root[data-theme="dark"] .avatar-upload-button:hover:not(:disabled) { background: #30343e; border-color: #7ea3ff; color: #a7c0ff; }
+:root[data-theme="dark"] .avatar-upload-hint { color: #9da3ae; }
+:root[data-theme="dark"] .avatar-crop-preview-card { border-color: #363a44; background: #22252c; }
+:root[data-theme="dark"] .avatar-crop-meta strong { color: #eef1f5; }
+:root[data-theme="dark"] .avatar-crop-meta span { color: #9da3ae; }
+:root[data-theme="dark"] .avatar-crop-cancel { color: #ff8c85; }
+:root[data-theme="dark"] .avatar-upload-error { color: #ff8c85; }
 :root[data-theme="dark"] .theme-choice-group { border-color: #353944; background: #16181d; }
 :root[data-theme="dark"] .theme-choice-button { color: #b2b8c3; }
 :root[data-theme="dark"] .theme-choice-button:hover { background: #282c36; color: #fff; }

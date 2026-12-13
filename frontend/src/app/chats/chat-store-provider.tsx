@@ -183,6 +183,13 @@ function enforceCacheLimit(
   return trimmed;
 }
 
+export type ReadAllResult = {
+  marked_conversation_ids: number[];
+  updated_receipt_count: number;
+  excluded_unread_count: number;
+  read_at: string | null;
+};
+
 type ChatStoreContextValue = {
   conversations: ConversationApiItem[];
   conversationsState: "loading" | "ready" | "error";
@@ -207,6 +214,7 @@ type ChatStoreContextValue = {
   ) => void;
   invalidateCachedConversation: (id: string) => void;
   markConversationCleared: (id: string, data?: ConversationApiItem) => void;
+  markAllConversationsRead: () => Promise<ReadAllResult>;
   prefetchConversation: (id: string) => void;
 };
 
@@ -225,7 +233,7 @@ function pruneClearedMessages(
 const ChatStoreContext = createContext<ChatStoreContextValue | null>(null);
 
 export function ChatStoreProvider({ children }: { children: ReactNode }) {
-  const { status, user, refreshSession } = useAuth();
+  const { status, user, getCsrfToken, refreshSession } = useAuth();
   const [conversations, setConversations] = useState<ConversationApiItem[]>([]);
   const [conversationsState, setConversationsState] = useState<
     "loading" | "ready" | "error"
@@ -242,6 +250,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
   const cacheMirrorRef = useRef<Record<string, CachedConversationEntry>>({});
   const clearedWatermarkRef = useRef<Record<string, number>>({});
   const prefetchInFlightRef = useRef(new Set<string>());
+  const readAllRequestRef = useRef<Promise<ReadAllResult> | null>(null);
 
   useEffect(() => {
     const previousUserId = userIdRef.current;
@@ -714,6 +723,66 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
     [commitCache],
   );
 
+  const markAllConversationsRead = useCallback(async (): Promise<ReadAllResult> => {
+    const currentUserId = userIdRef.current;
+    if (authStatusRef.current !== "authenticated" || currentUserId === null) {
+      throw new Error("Sign in before marking chats as read.");
+    }
+    if (readAllRequestRef.current) {
+      return readAllRequestRef.current;
+    }
+
+    const run = (async (): Promise<ReadAllResult> => {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/conversations/read-all", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to mark chats as read. Try again.");
+      }
+      const result = (await response.json()) as ReadAllResult;
+      if (userIdRef.current !== currentUserId) return result;
+      const markedSet = new Set(result.marked_conversation_ids.map((id) => String(id)));
+      if (markedSet.size > 0) {
+        setConversations((prev) =>
+          prev.map((item) =>
+            markedSet.has(String(item.id)) ? { ...item, unread_count: 0 } : item,
+          ),
+        );
+        commitCache((prev) => {
+          let changed = false;
+          const next: Record<string, CachedConversationEntry> = { ...prev };
+          for (const convId of markedSet) {
+            const entry = prev[convId];
+            if (!entry || entry.userId !== currentUserId || !entry.data || entry.data.unread_count === 0) {
+              continue;
+            }
+            changed = true;
+            next[convId] = {
+              ...entry,
+              data: { ...entry.data, unread_count: 0 },
+            };
+          }
+          return changed ? next : prev;
+        });
+      }
+      void refreshConversations();
+      return result;
+    })().finally(() => {
+      readAllRequestRef.current = null;
+    });
+
+    readAllRequestRef.current = run;
+    return run;
+  }, [commitCache, getCsrfToken, refreshConversations, refreshSession]);
+
   const value = useMemo<ChatStoreContextValue>(
     () => ({
       conversations,
@@ -725,6 +794,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       upsertConversationMessages,
       invalidateCachedConversation,
       markConversationCleared,
+      markAllConversationsRead,
       prefetchConversation,
     }),
     [
@@ -733,6 +803,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       conversationsError,
       conversationsState,
       invalidateCachedConversation,
+      markAllConversationsRead,
       markConversationCleared,
       prefetchConversation,
       refreshConversations,

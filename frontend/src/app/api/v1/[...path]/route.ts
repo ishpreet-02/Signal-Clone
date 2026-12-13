@@ -10,9 +10,12 @@ const allowedEndpoints: Record<string, readonly string[]> = {
   "users/search": ["GET"],
   "users/me": ["GET", "PATCH", "DELETE"],
   "users/me/delete-challenge": ["POST"],
+  "users/me/avatar/ticket": ["POST"],
   "conversations": ["GET"],
   "conversations/direct": ["POST"],
   "conversations/groups": ["POST"],
+  "conversations/groups/avatar/ticket": ["POST"],
+  "conversations/read-all": ["POST"],
 };
 
 const forwardedHeaders = [
@@ -81,6 +84,13 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const attachmentDownloadTicketPath = path.length === 3 && path[0] === "attachments" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "ticket";
+  const customAvatarPath = path.length === 3 && path[0] === "users" &&
+    path[1] === "avatars" && /^[0-9a-f]{32}$/.test(path[2]);
+  const groupAvatarTicketPath = path.length === 4 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "avatar" && path[3] === "ticket";
+  const customGroupAvatarPath = path.length === 3 && path[0] === "conversations" &&
+    path[1] === "avatars" && /^[0-9a-f]{32}$/.test(path[2]);
   const groupMembersPath = path.length === 3 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "members";
@@ -94,8 +104,8 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const allowedMethods = Object.hasOwn(allowedEndpoints, endpoint)
     ? allowedEndpoints[endpoint]
     : conversationIdPath ? ["GET", "PATCH"] : messagePath ? ["GET", "POST"]
-      : receiptPath || messageRequestPath || unblockPath || clearPath || attachmentUploadTicketPath || attachmentDownloadTicketPath ? ["POST"] : undefined;
-  const methods = allowedMethods ?? (groupMembersPath ? ["GET", "POST"] : groupMemberPath ? ["DELETE"] : groupLeavePath ? ["POST"] : undefined);
+      : receiptPath || messageRequestPath || unblockPath || clearPath || attachmentUploadTicketPath || attachmentDownloadTicketPath || groupAvatarTicketPath ? ["POST"] : undefined;
+  const methods = allowedMethods ?? (groupMembersPath ? ["GET", "POST"] : groupMemberPath ? ["DELETE"] : groupLeavePath ? ["POST"] : customAvatarPath || customGroupAvatarPath ? ["GET"] : undefined);
   if (!methods) return errorResponse(404, "Endpoint not found.");
   if (!methods.includes(request.method)) {
     return errorResponse(405, "Method not allowed.");
@@ -137,8 +147,13 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
       return errorResponse(upstream.status, "Backend service unavailable.");
     }
 
-    const responseHeaders = new Headers({ "Cache-Control": "no-store" });
-    for (const name of ["content-type", "retry-after"]) {
+    const responseHeaders = new Headers({
+      "Cache-Control":
+        (customAvatarPath || customGroupAvatarPath) && upstream.ok
+          ? (upstream.headers.get("cache-control") ?? "private, max-age=31536000, immutable")
+          : "no-store",
+    });
+    for (const name of ["content-type", "retry-after", "x-content-type-options"]) {
       const value = upstream.headers.get(name);
       if (value !== null) responseHeaders.set(name, value);
     }

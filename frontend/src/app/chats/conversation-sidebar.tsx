@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import AvatarImage from "../avatar-image";
+import AvatarUploadControls from "../avatar-upload-controls";
+import { uploadStagedGroupAvatarFile, validateSelectedAvatarFile } from "../avatar-upload";
 import { DEFAULT_GROUP_AVATAR, GROUP_AVATARS } from "../avatars";
 import { useChatStore } from "./chat-store-provider";
 import ConversationRow, { type ConversationRowData } from "./conversation-row";
@@ -71,8 +73,53 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
   const [selectedContacts, setSelectedContacts] = useState<Record<number, Contact>>({});
   const [groupName, setGroupName] = useState("");
   const [groupAvatar, setGroupAvatar] = useState<string | null>(null);
+  const [stagedGroupFile, setStagedGroupFile] = useState<{
+    file: File;
+    contentType: string;
+    previewUrl: string;
+  } | null>(null);
+  const [groupUploadError, setGroupUploadError] = useState("");
   const [groupBusy, setGroupBusy] = useState(false);
   const [groupError, setGroupError] = useState("");
+  const groupPreviewUrlRef = useRef<string | null>(null);
+  const groupCreateInFlight = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (groupPreviewUrlRef.current) {
+        URL.revokeObjectURL(groupPreviewUrlRef.current);
+        groupPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  function clearStagedGroupPhoto() {
+    if (groupPreviewUrlRef.current) {
+      URL.revokeObjectURL(groupPreviewUrlRef.current);
+      groupPreviewUrlRef.current = null;
+    }
+    setStagedGroupFile(null);
+    setGroupUploadError("");
+  }
+
+  async function handleGroupFileSelected(file: File) {
+    setGroupUploadError("");
+    setGroupError("");
+    const result = await validateSelectedAvatarFile(file);
+    if (!result.ok) {
+      setGroupUploadError(result.error);
+      return;
+    }
+    if (groupPreviewUrlRef.current) {
+      URL.revokeObjectURL(groupPreviewUrlRef.current);
+    }
+    groupPreviewUrlRef.current = result.previewUrl;
+    setStagedGroupFile({
+      file,
+      contentType: result.contentType,
+      previewUrl: result.previewUrl,
+    });
+  }
 
   const normalizedPhone = useMemo(() => {
     const parsed = parsePhoneNumberFromString(search.trim());
@@ -192,27 +239,55 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
 
   async function createGroup() {
     const name = groupName.trim();
-    if (!name || selectedMembers.length === 0) return;
+    if (!name || selectedMembers.length === 0 || groupCreateInFlight.current) return;
+    groupCreateInFlight.current = true;
     setGroupBusy(true);
     setGroupError("");
+    setGroupUploadError("");
     try {
+      let stagedToken: string | null = null;
+      if (stagedGroupFile) {
+        const staged = await uploadStagedGroupAvatarFile({
+          file: stagedGroupFile.file,
+          contentType: stagedGroupFile.contentType,
+          getCsrfToken,
+          refreshSession,
+        });
+        stagedToken = staged.staged_avatar_token;
+      }
       const csrf = await getCsrfToken();
+      const bodyPayload: {
+        name: string;
+        member_ids: number[];
+        avatar_url?: string | null;
+        staged_avatar_token?: string;
+      } = { name, member_ids: selectedMembers };
+      if (stagedToken) {
+        bodyPayload.staged_avatar_token = stagedToken;
+      } else {
+        bodyPayload.avatar_url = groupAvatar;
+      }
       const response = await fetch("/api/v1/conversations/groups", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ name, member_ids: selectedMembers, avatar_url: groupAvatar }),
+        body: JSON.stringify(bodyPayload),
       });
       if (response.status === 401) {
         void refreshSession();
         throw new Error("Your session has expired. Sign in again.");
       }
       if (response.status === 403) throw new Error("This request could not be verified. Refresh and try again.");
-      if (!response.ok) throw new Error("Unable to create this group. Try again.");
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to create this group. Try again.");
+      }
       const group = await response.json() as { id: number };
+      clearStagedGroupPhoto();
       router.push(`/chats/${group.id}`);
     } catch (cause) {
       setGroupError(cause instanceof Error ? cause.message : "Unable to create this group. Try again.");
     } finally {
+      groupCreateInFlight.current = false;
       setGroupBusy(false);
     }
   }
@@ -239,14 +314,57 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
         <button type="button" className="compose-group-button" onClick={() => void createGroup()} disabled={groupBusy || !groupName.trim()}>{groupBusy ? "Creating…" : "Create"}</button>
       </header>
       <div className="group-create-details">
-        <Image className="group-create-preview" src={groupAvatar ?? DEFAULT_GROUP_AVATAR} alt="Group avatar preview" width={72} height={72} />
-        <label className="group-name-field">Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} autoFocus /></label>
+        <AvatarImage
+          className="group-create-preview"
+          src={stagedGroupFile?.previewUrl ?? groupAvatar ?? DEFAULT_GROUP_AVATAR}
+          name={groupName || "Group"}
+          size={72}
+          isGroup
+        />
+        <label className="group-name-field">Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} autoFocus disabled={groupBusy} /></label>
         <p>{selectedMembers.length} selected member{selectedMembers.length === 1 ? "" : "s"}</p>
         <div className="group-create-selected-names">{selectedMembers.map((id) => selectedContacts[id]).filter((contact): contact is Contact => contact !== undefined).map((contact) => <span key={contact.id}>{displayName(contact)}</span>)}</div>
-        <p>Choose a group avatar</p>
+        <div className="group-avatar-header">
+          <p>Group photo</p>
+          {(stagedGroupFile || groupAvatar) && (
+            <button
+              type="button"
+              className="settings-text-button"
+              onClick={() => {
+                clearStagedGroupPhoto();
+                setGroupAvatar(null);
+              }}
+              disabled={groupBusy}
+            >
+              Restore default
+            </button>
+          )}
+        </div>
+        <AvatarUploadControls
+          stagedPreviewUrl={stagedGroupFile?.previewUrl ?? null}
+          stagedFilename={stagedGroupFile?.file.name ?? null}
+          disabled={groupBusy}
+          onFileSelected={handleGroupFileSelected}
+          onCancelStaged={clearStagedGroupPhoto}
+          uploadError={groupUploadError}
+        />
+        <p className="group-avatar-subhead">Or choose a group icon</p>
         <div className="group-avatar-grid" role="group" aria-label="Group avatar">
           {GROUP_AVATARS.map((avatar) => (
-            <button type="button" key={avatar} aria-label={`Choose ${avatar.split("/").at(-1)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={48} height={48} /></button>
+            <button
+              type="button"
+              key={avatar}
+              aria-label={`Choose ${avatar.split("/").at(-1)}`}
+              aria-pressed={!stagedGroupFile && groupAvatar === avatar}
+              className={!stagedGroupFile && groupAvatar === avatar ? "is-selected" : ""}
+              onClick={() => {
+                clearStagedGroupPhoto();
+                setGroupAvatar(avatar);
+              }}
+              disabled={groupBusy}
+            >
+              <Image src={avatar} alt="" width={48} height={48} />
+            </button>
           ))}
         </div>
         {groupError && <p className="compose-status is-error" role="alert">{groupError}</p>}
@@ -259,7 +377,7 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
       <header className="sidebar-header compose-sidebar-header">
         <button type="button" className="compose-back-button" onClick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
         <h1>{groupMode ? "Add members" : "New message"}</h1>
-        {groupMode ? <button type="button" className="compose-group-button" onClick={() => { setGroupMode(false); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); }}>Cancel</button> : <button type="button" className="compose-group-button" onClick={() => { setGroupMode(true); setGroupError(""); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); setGroupName(""); setGroupAvatar(null); }}>New group</button>}
+        {groupMode ? <button type="button" className="compose-group-button" onClick={() => { clearStagedGroupPhoto(); setGroupMode(false); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); }}>Cancel</button> : <button type="button" className="compose-group-button" onClick={() => { clearStagedGroupPhoto(); setGroupMode(true); setGroupError(""); setGroupStep("members"); setSelectedMembers([]); setSelectedContacts({}); setGroupName(""); setGroupAvatar(null); }}>New group</button>}
       </header>
       <div className="compose-search-row">
         <label className="chat-search"><Icon name="search" /><input autoFocus type="search" value={search} onChange={(event) => { setSearch(event.target.value); setDiscovery(null); setDiscoveryStatus(""); }} placeholder="Search name or phone number" aria-label="Search contacts or enter an international number" /></label>
@@ -299,15 +417,78 @@ export default function ConversationSidebar() {
     conversationsState: loadState,
     conversationsError: error,
     refreshConversations,
+    markAllConversationsRead,
     prefetchConversation,
   } = useChatStore();
   const [search, setSearch] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [composing, setComposing] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [readingAll, setReadingAll] = useState(false);
+  const [readAllFeedback, setReadAllFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const moreRef = useRef<HTMLDivElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const readAllInFlight = useRef(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const hasEligibleUnread = useMemo(
+    () =>
+      conversations.some(
+        (item) =>
+          item.unread_count > 0 &&
+          item.message_request_status !== "blocked" &&
+          !(
+            item.type === "direct" &&
+            item.message_request_status === "pending" &&
+            item.message_request_direction === "incoming"
+          ),
+      ),
+    [conversations],
+  );
+
+  const handleReadAll = useCallback(async () => {
+    if (readAllInFlight.current || !hasEligibleUnread) return;
+    setMoreOpen(false);
+    readAllInFlight.current = true;
+    setReadingAll(true);
+    setReadAllFeedback(null);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    try {
+      const result = await markAllConversationsRead();
+      const text =
+        result.excluded_unread_count > 0
+          ? "All chats marked as read. Pending message requests remain unread."
+          : "All chats marked as read.";
+      setReadAllFeedback({ kind: "success", text });
+      toastTimerRef.current = setTimeout(() => {
+        setReadAllFeedback(null);
+      }, 4500);
+    } catch (cause) {
+      setReadAllFeedback({
+        kind: "error",
+        text:
+          cause instanceof Error && cause.message
+            ? cause.message
+            : "Unable to mark chats as read. Try again.",
+      });
+    } finally {
+      readAllInFlight.current = false;
+      setReadingAll(false);
+    }
+  }, [hasEligibleUnread, markAllConversationsRead]);
 
   useEffect(() => {
     if (status !== "authenticated") return;
@@ -327,7 +508,7 @@ export default function ConversationSidebar() {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       const items = Array.from(
-        moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+        moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
       );
       if (event.key === "Escape") {
         setMoreOpen(false);
@@ -412,6 +593,14 @@ export default function ConversationSidebar() {
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={readingAll || !hasEligibleUnread}
+                  onClick={() => void handleReadAll()}
+                >
+                  Read All
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     setMoreOpen(false);
                     void refreshConversations();
@@ -440,6 +629,21 @@ export default function ConversationSidebar() {
         <label className="chat-search"><Icon name="search" /><input type="search" placeholder="Search" aria-label="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         <button type="button" className={`filter-button${unreadOnly ? " is-active" : ""}`} aria-label={unreadOnly ? "Show all conversations" : "Show unread conversations"} title="Unread filter" aria-pressed={unreadOnly} onClick={() => setUnreadOnly((value) => !value)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M7 12h10m-7 5h4" /></svg></button>
       </div>
+      {readAllFeedback && (
+        <div
+          className={`conversation-status-banner sidebar-status-banner${readAllFeedback.kind === "error" ? " is-error" : ""}`}
+          role={readAllFeedback.kind === "error" ? "alert" : "status"}
+        >
+          <span>{readAllFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setReadAllFeedback(null)}
+            aria-label="Dismiss notification"
+          >
+            ×
+          </button>
+        </div>
+      )}
       <div className="conversation-list" role="list" aria-label="Conversation list" aria-live="polite">
         {loadState === "loading" && <div className="conversation-empty" role="status"><strong>Loading chats…</strong></div>}
         {loadState === "error" && <div className="conversation-empty" role="alert"><strong>{error}</strong><button type="button" className="sidebar-retry" onClick={() => void refreshConversations({ forceLoading: true })}>Try again</button></div>}

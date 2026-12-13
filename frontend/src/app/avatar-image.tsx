@@ -43,6 +43,9 @@ export default function AvatarImage({
     return <span className={fallbackClassName}>{initial}</span>;
   }
 
+  const bypassOptimization =
+    unoptimized || resolvedSrc.startsWith("blob:") || resolvedSrc.startsWith("/api/v1/");
+
   return (
     <Image
       src={resolvedSrc}
@@ -50,7 +53,7 @@ export default function AvatarImage({
       width={size}
       height={size}
       className={className}
-      unoptimized={unoptimized}
+      unoptimized={bypassOptimization}
       onError={() => setFailedSrc(resolvedSrc)}
     />
   );

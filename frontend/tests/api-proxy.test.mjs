@@ -400,3 +400,145 @@ test("attachment upload and download ticket paths allow only POST", async () => 
     405,
   );
 });
+
+test("custom avatar ticket, custom avatar image GET, and read-all routes enforce proxy allowlist", async () => {
+  const seen = [];
+  const validHex = "a".repeat(32);
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method });
+    if (url.pathname.endsWith(`/avatars/${validHex}`)) {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/webp",
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const ticketRes = await POST(
+    request("users/me/avatar/ticket", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+      body: '{"content_type":"image/png","size_bytes":100}',
+    }),
+    context("users", "me", "avatar", "ticket"),
+  );
+  assert.equal(ticketRes.status, 200);
+
+  const avatarRes = await GET(
+    request(`users/avatars/${validHex}`),
+    context("users", "avatars", validHex),
+  );
+  assert.equal(avatarRes.status, 200);
+  assert.equal(avatarRes.headers.get("content-type"), "image/webp");
+  assert.equal(avatarRes.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal(avatarRes.headers.get("x-content-type-options"), "nosniff");
+
+  const readAllRes = await POST(
+    request("conversations/read-all", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+    }),
+    context("conversations", "read-all"),
+  );
+  assert.equal(readAllRes.status, 200);
+
+  assert.deepEqual(seen, [
+    { url: "http://127.0.0.1:8000/api/v1/users/me/avatar/ticket", method: "POST" },
+    { url: `http://127.0.0.1:8000/api/v1/users/avatars/${validHex}`, method: "GET" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/read-all", method: "POST" },
+  ]);
+
+  assert.equal(
+    (await GET(request("users/me/avatar/ticket"), context("users", "me", "avatar", "ticket"))).status,
+    405,
+  );
+  assert.equal(
+    (await POST(request(`users/avatars/${validHex}`, "POST"), context("users", "avatars", validHex))).status,
+    405,
+  );
+  assert.equal(
+    (await GET(request("users/avatars/not-valid-hex"), context("users", "avatars", "not-valid-hex"))).status,
+    404,
+  );
+  assert.equal(
+    (await GET(request("conversations/read-all"), context("conversations", "read-all"))).status,
+    405,
+  );
+});
+
+test("custom group avatar ticket and image GET routes enforce proxy allowlist", async () => {
+  const seen = [];
+  const validHex = "b".repeat(32);
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method });
+    if (url.pathname.endsWith(`/conversations/avatars/${validHex}`)) {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/webp",
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    return Response.json({ ok: true });
+  });
+
+  assert.equal(
+    (
+      await POST(
+        request("conversations/groups/avatar/ticket", "POST", {
+          headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+          body: '{"content_type":"image/png","size_bytes":100}',
+        }),
+        context("conversations", "groups", "avatar", "ticket"),
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await POST(
+        request("conversations/7/avatar/ticket", "POST", {
+          headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+          body: '{"content_type":"image/webp","size_bytes":200}',
+        }),
+        context("conversations", "7", "avatar", "ticket"),
+      )
+    ).status,
+    200,
+  );
+  const groupImg = await GET(
+    request(`conversations/avatars/${validHex}`),
+    context("conversations", "avatars", validHex),
+  );
+  assert.equal(groupImg.status, 200);
+  assert.equal(groupImg.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal(groupImg.headers.get("x-content-type-options"), "nosniff");
+
+  assert.deepEqual(seen, [
+    { url: "http://127.0.0.1:8000/api/v1/conversations/groups/avatar/ticket", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/7/avatar/ticket", method: "POST" },
+    { url: `http://127.0.0.1:8000/api/v1/conversations/avatars/${validHex}`, method: "GET" },
+  ]);
+
+  assert.equal(
+    (await GET(request("conversations/groups/avatar/ticket"), context("conversations", "groups", "avatar", "ticket"))).status,
+    405,
+  );
+  assert.equal(
+    (await GET(request("conversations/7/avatar/ticket"), context("conversations", "7", "avatar", "ticket"))).status,
+    405,
+  );
+  assert.equal(
+    (await POST(request(`conversations/avatars/${validHex}`, "POST"), context("conversations", "avatars", validHex))).status,
+    405,
+  );
+  assert.equal(
+    (await GET(request("conversations/avatars/not-valid-hex"), context("conversations", "avatars", "not-valid-hex"))).status,
+    404,
+  );
+});

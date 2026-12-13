@@ -1,6 +1,6 @@
 # Illustrative Profile Avatar Assets
 
-The `avatar-01.webp` through `avatar-24.webp` portrait files in this directory are **illustrative placeholder profile photographs for fictional demonstration users**. They do not represent real Signal users or real individuals associated with the fictional names in the seed dataset.
+The `avatar-01.webp` through `avatar-23.webp` portrait files in this directory (`19` active selectable portraits) are **illustrative placeholder profile photographs for fictional demonstration users**. They do not represent real Signal users or real individuals associated with the fictional names in the seed dataset.
 
 ## Source & License
 
@@ -8,7 +8,7 @@ The `avatar-01.webp` through `avatar-24.webp` portrait files in this directory a
 - **License:** [Creative Commons Zero v1.0 Universal (`CC0-1.0`)](https://github.com/faker-js/assets-person-portrait/blob/main/LICENSE) — Public Domain Dedication. Attribution is not legally required under CC0; this record documents exact asset provenance and illustrative demo usage.
 - **Runtime Independence:** All images are stored and served locally from `/avatars/` with zero external runtime requests.
 
-## Image Mapping (12 Male / 12 Female)
+## Image Mapping (19 Active Selectable Portraits)
 
 | File | Gender | Source Path (`raw.githubusercontent.com/faker-js/assets-person-portrait/main/...`) | Demo Account / Usage |
 | --- | --- | --- | --- |
@@ -25,16 +25,11 @@ The `avatar-01.webp` through `avatar-24.webp` portrait files in this directory a
 | `avatar-11.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/70.jpg` | Selectable profile avatar |
 | `avatar-12.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/22.jpg` | Selectable profile avatar |
 | `avatar-13.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/26.jpg` | Selectable profile avatar |
-| `avatar-14.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/42.jpg` | Selectable profile avatar |
-| `avatar-15.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/91.jpg` | Selectable profile avatar |
-| `avatar-16.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/1.jpg` | Selectable profile avatar |
 | `avatar-17.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/48.jpg` | Selectable profile avatar |
 | `avatar-18.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/99.jpg` | Selectable profile avatar |
 | `avatar-19.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/2.jpg` | Selectable profile avatar |
 | `avatar-20.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/31.jpg` | Selectable profile avatar |
 | `avatar-21.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/42.jpg` | Selectable profile avatar |
-| `avatar-22.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/28.jpg` | Selectable profile avatar |
 | `avatar-23.webp` | Male | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/male/256/96.jpg` | Selectable profile avatar |
-| `avatar-24.webp` | Female | `https://raw.githubusercontent.com/faker-js/assets-person-portrait/main/female/256/56.jpg` | Selectable profile avatar |
 
 Group conversation avatars (`group-default.svg` and `avatar-01.svg`–`avatar-08.svg`) remain non-portrait SVG icons and are unchanged.

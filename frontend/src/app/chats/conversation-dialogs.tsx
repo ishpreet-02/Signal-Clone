@@ -4,6 +4,8 @@ import Image from "next/image";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import AvatarImage from "../avatar-image";
+import AvatarUploadControls from "../avatar-upload-controls";
+import { uploadExistingGroupAvatarFile, validateSelectedAvatarFile } from "../avatar-upload";
 import { DEFAULT_GROUP_AVATAR, GROUP_AVATARS } from "../avatars";
 import type { ChatConversation } from "./conversation-types";
 
@@ -101,11 +103,64 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
   const [selectedContactIds, setSelectedContactIds] = useState<number[]>([]);
   const [groupName, setGroupName] = useState(conversation.name);
   const [groupAvatar, setGroupAvatar] = useState(conversation.avatarUrl);
+  const [stagedGroupFile, setStagedGroupFile] = useState<{
+    file: File;
+    contentType: string;
+    previewUrl: string;
+  } | null>(null);
+  const [groupUploadError, setGroupUploadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removeId, setRemoveId] = useState<number | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmUnblock, setConfirmUnblock] = useState(false);
+  const previewUrlRef = useRef<string | null>(null);
+  const saveInFlight = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  function clearStagedGroupPhoto() {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setStagedGroupFile(null);
+    setGroupUploadError("");
+  }
+
+  function handlePanelClose() {
+    clearStagedGroupPhoto();
+    setGroupName(conversation.name);
+    setGroupAvatar(conversation.avatarUrl);
+    setError("");
+    onClose();
+  }
+
+  async function handleGroupFileSelected(file: File) {
+    setGroupUploadError("");
+    setError("");
+    const result = await validateSelectedAvatarFile(file);
+    if (!result.ok) {
+      setGroupUploadError(result.error);
+      return;
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = result.previewUrl;
+    setStagedGroupFile({
+      file,
+      contentType: result.contentType,
+      previewUrl: result.previewUrl,
+    });
+  }
   const isAdmin = conversation.currentUserRole === "admin";
   const currentIds = useMemo(() => new Set(conversation.members?.map((member) => Number(member.id)) ?? []), [conversation.members]);
   const availableContacts = useMemo(() => {
@@ -157,8 +212,36 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
   }
 
   async function saveGroupInfo() {
+    if (saveInFlight.current || busy) return;
+    const trimmedName = groupName.trim();
+    if (!trimmedName) return;
+    if (stagedGroupFile) {
+      saveInFlight.current = true;
+      setBusy(true);
+      setError("");
+      setGroupUploadError("");
+      try {
+        await uploadExistingGroupAvatarFile({
+          conversationId: conversation.id,
+          file: stagedGroupFile.file,
+          contentType: stagedGroupFile.contentType,
+          name: trimmedName !== conversation.name ? trimmedName : undefined,
+          getCsrfToken,
+          refreshSession,
+        });
+        clearStagedGroupPhoto();
+        onChanged?.();
+        window.dispatchEvent(new Event("signal:conversations-refresh"));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Unable to update the group. Try again.");
+      } finally {
+        saveInFlight.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     const body: { name?: string; avatar_url?: string | null } = {};
-    if (groupName.trim() && groupName.trim() !== conversation.name) body.name = groupName.trim();
+    if (trimmedName !== conversation.name) body.name = trimmedName;
     if (groupAvatar !== conversation.avatarUrl) body.avatar_url = groupAvatar;
     if (Object.keys(body).length === 0) return;
     await updateGroup(`/api/v1/conversations/${conversation.id}`, "PATCH", body);
@@ -211,13 +294,13 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
 
   return (
     <>
-    <DialogFrame open={open} onClose={onClose} labelledBy={titleId} panelClass="conversation-info-panel">
+    <DialogFrame open={open} onClose={handlePanelClose} labelledBy={titleId} panelClass="conversation-info-panel">
       <div className="dialog-title-row">
         <h2 id={titleId}>Conversation info</h2>
-        <button type="button" className="dialog-icon-button" aria-label="Close conversation information" onClick={onClose} data-dialog-initial-focus>×</button>
+        <button type="button" className="dialog-icon-button" aria-label="Close conversation information" onClick={handlePanelClose} data-dialog-initial-focus>×</button>
       </div>
       <div className="conversation-info-profile">
-        {conversation.isGroup ? <GroupAvatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} /> : <Avatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} />}
+        {conversation.isGroup ? <GroupAvatar name={conversation.name} avatarUrl={stagedGroupFile?.previewUrl ?? groupAvatar} size={80} /> : <Avatar name={conversation.name} avatarUrl={conversation.avatarUrl} size={80} />}
         <h3>{conversation.name}</h3>
         {conversation.statusText && <p>{conversation.statusText}</p>}
         {conversation.phoneNumber && <p>{conversation.phoneNumber}</p>}
@@ -257,13 +340,63 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
       )}
       {conversation.isGroup && isAdmin && <section className="conversation-info-section group-admin-controls">
         <h3>Group settings</h3>
-        <label>Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} /></label>
+        <label>Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} disabled={busy} /></label>
+        <div className="group-avatar-header">
+          <span>Group photo</span>
+          {(stagedGroupFile || groupAvatar) && (
+            <button
+              type="button"
+              className="settings-text-button"
+              onClick={() => {
+                clearStagedGroupPhoto();
+                setGroupAvatar(null);
+              }}
+              disabled={busy}
+            >
+              Restore default
+            </button>
+          )}
+        </div>
+        <AvatarUploadControls
+          stagedPreviewUrl={stagedGroupFile?.previewUrl ?? null}
+          stagedFilename={stagedGroupFile?.file.name ?? null}
+          disabled={busy}
+          onFileSelected={handleGroupFileSelected}
+          onCancelStaged={clearStagedGroupPhoto}
+          uploadError={groupUploadError}
+        />
         <div className="group-avatar-grid" role="group" aria-label="Group avatar">
           {GROUP_AVATARS.map((avatar) => (
-            <button type="button" key={avatar} aria-label={`Choose avatar ${avatar.slice(-6, -4)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={38} height={38} /></button>
+            <button
+              type="button"
+              key={avatar}
+              aria-label={`Choose avatar ${avatar.slice(-6, -4)}`}
+              aria-pressed={!stagedGroupFile && groupAvatar === avatar}
+              className={!stagedGroupFile && groupAvatar === avatar ? "is-selected" : ""}
+              onClick={() => {
+                clearStagedGroupPhoto();
+                setGroupAvatar(avatar);
+              }}
+              disabled={busy}
+            >
+              <Image src={avatar} alt="" width={38} height={38} />
+            </button>
           ))}
         </div>
-        <button type="button" className="group-action-button" onClick={() => void saveGroupInfo()} disabled={busy || !groupName.trim()}>Save group info</button>
+        <button
+          type="button"
+          className="group-action-button"
+          onClick={() => void saveGroupInfo()}
+          disabled={
+            busy ||
+            !groupName.trim() ||
+            (!stagedGroupFile &&
+              groupName.trim() === conversation.name &&
+              groupAvatar === conversation.avatarUrl)
+          }
+        >
+          {busy ? "Saving…" : "Save group info"}
+        </button>
         <h3>Add saved contacts</h3>
         <input className="group-contact-search" type="search" value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} placeholder="Search contacts" aria-label="Search saved contacts to add" />
         <ul className="group-add-contacts">{availableContacts.map((contact) => <li key={contact.id}><label><input type="checkbox" checked={selectedContactIds.includes(contact.id)} onChange={() => setSelectedContactIds((selected) => selected.includes(contact.id) ? selected.filter((id) => id !== contact.id) : [...selected, contact.id])} />{contact.display_name || contact.phone_number}</label></li>)}{availableContacts.length === 0 && <li className="group-no-contacts">No matching contacts</li>}</ul>
