@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     field_serializer,
     field_validator,
     model_validator,
@@ -61,3 +63,16 @@ class ProfileResponse(BaseModel):
             value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
         )
         return aware.isoformat().replace("+00:00", "Z")
+
+
+class DeleteAccountChallengeResponse(BaseModel):
+    challenge_id: UUID
+    expires_in: int
+
+
+class AccountDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation: Literal["DELETE"]
+    challenge_id: UUID
+    otp: str = Field(pattern=r"^\d{6}$")

@@ -75,5 +75,13 @@ class TicketStore:
                 return None
             return item
 
+    async def revoke_user(self, user_id: int) -> None:
+        with self._lock:
+            stale = [
+                key for key, item in self._tickets.items() if item.user_id == user_id
+            ]
+            for key in stale:
+                self._tickets.pop(key, None)
+
 
 ticket_store = TicketStore()

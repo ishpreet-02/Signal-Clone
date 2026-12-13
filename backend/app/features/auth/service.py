@@ -86,7 +86,10 @@ async def verify_otp(
 
     challenge.consumed_at = now
     user = await session.scalar(
-        select(User).where(User.phone_number == challenge.phone_number)
+        select(User).where(
+            User.phone_number == challenge.phone_number,
+            User.deleted_at.is_(None),
+        )
     )
     account_created = user is None
     if user is None:

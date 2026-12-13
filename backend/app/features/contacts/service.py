@@ -35,7 +35,7 @@ async def list_contacts(
     statement = (
         select(Contact, User)
         .join(User, User.id == Contact.contact_id)
-        .where(Contact.owner_id == owner_id)
+        .where(Contact.owner_id == owner_id, User.deleted_at.is_(None))
         .order_by(User.display_name.collate("NOCASE"), User.phone_number, User.id)
     )
     if search and search.strip():
@@ -69,6 +69,7 @@ async def find_registered_user(
         select(User).where(
             User.phone_number == query.phone_number,
             User.id != current_user_id,
+            User.deleted_at.is_(None),
         )
     )
     if user is None:
@@ -109,7 +110,7 @@ async def add_contact(
     await _begin_write(session, auth)
     try:
         target = await session.get(User, contact_user_id)
-        if target is None:
+        if target is None or target.deleted_at is not None:
             raise ContactOperationError(404, "Registered user not found.")
         existing = await session.scalar(
             select(Contact).where(

@@ -38,7 +38,7 @@ async def resolve_authentication(
     ):
         return None
     user = await session.get(User, claims.user_id)
-    if user is None:
+    if user is None or user.deleted_at is not None:
         return None
     return AuthenticationContext(user=user, session=db_session)
 
