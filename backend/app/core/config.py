@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = Field(default=10080, gt=0)
     auth_cookie_name: str = Field(default="signal_session", min_length=1)
     auth_cookie_secure: bool = False
+    upload_dir: str = str(BACKEND_DIR / "uploads")
+    max_attachment_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

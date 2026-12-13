@@ -53,6 +53,10 @@ test-results/
 # Logs
 *.log
 
+# Local uploaded attachments
+backend/uploads/
+uploads/
+
 # IDE and editor files
 .vscode/
 .idea/

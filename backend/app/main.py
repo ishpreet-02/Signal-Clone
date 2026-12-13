@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
@@ -10,6 +11,7 @@ from app.features.auth.router import router as auth_router
 from app.features.contacts.router import router as contacts_router
 from app.features.conversations.router import router as conversations_router
 from app.features.messages.realtime import connection_manager
+from app.features.messages.router import attachments_router
 from app.features.messages.router import router as messages_router
 from app.features.messages.router import websocket_router as messages_websocket_router
 from app.features.users.router import router as users_router
@@ -32,6 +34,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.trusted_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Upload-Ticket"],
+    expose_headers=["Content-Disposition"],
+)
+
 
 def _is_no_store_path(path: str) -> bool:
     return path in {
@@ -41,8 +52,14 @@ def _is_no_store_path(path: str) -> bool:
         "/api/v1/auth/logout",
         "/api/v1/auth/ws-ticket",
         "/api/v1/users/me",
+        "/api/v1/users/me/delete-challenge",
     } or path.startswith(
-        ("/api/v1/contacts", "/api/v1/users/search", "/api/v1/conversations")
+        (
+            "/api/v1/contacts",
+            "/api/v1/users/search",
+            "/api/v1/conversations",
+            "/api/v1/attachments",
+        )
     )
 
 
@@ -64,6 +81,7 @@ app.include_router(auth_router, prefix="/api/v1")
 app.include_router(contacts_router, prefix="/api/v1")
 app.include_router(conversations_router, prefix="/api/v1")
 app.include_router(messages_router, prefix="/api/v1")
+app.include_router(attachments_router, prefix="/api/v1")
 app.include_router(messages_websocket_router)
 app.include_router(users_router, prefix="/api/v1")
 
