@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 from secrets import compare_digest
+from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,12 @@ from app.features.auth.dependencies import AuthenticationContext
 from app.features.auth.models import OTPChallenge, Session
 from app.features.contacts.models import Contact
 from app.features.conversations.models import Conversation, ConversationMember
+from app.features.users.avatars import (
+    AvatarValidationError,
+    build_custom_avatar_url,
+    extract_custom_avatar_id,
+    remove_avatar_file,
+)
 from app.features.users.models import User
 from app.features.users.schemas import (
     AccountDeleteRequest,
@@ -37,6 +44,13 @@ class UserOperationError(Exception):
 @dataclass(frozen=True)
 class AccountDeletionOutcome:
     deleted_user_id: int
+    affected_conversations: tuple[tuple[int, tuple[int, ...]], ...]
+    removed_custom_avatar_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ProfileUpdateOutcome:
+    profile: ProfileResponse
     affected_conversations: tuple[tuple[int, tuple[int, ...]], ...]
 
 
@@ -84,15 +98,144 @@ async def _begin_write(session: AsyncSession, auth: AuthenticationContext) -> Us
     return user
 
 
+async def _active_conversation_peers(
+    session: AsyncSession, user_id: int
+) -> tuple[tuple[int, tuple[int, ...]], ...]:
+    conversation_ids = list(
+        await session.scalars(
+            select(ConversationMember.conversation_id).where(
+                ConversationMember.user_id == user_id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+    )
+    if not conversation_ids:
+        return ()
+    rows = (
+        await session.execute(
+            select(ConversationMember.conversation_id, ConversationMember.user_id)
+            .join(User, User.id == ConversationMember.user_id)
+            .where(
+                ConversationMember.conversation_id.in_(conversation_ids),
+                ConversationMember.left_at.is_(None),
+                User.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    grouped: dict[int, list[int]] = {}
+    for conv_id, member_id in rows:
+        grouped.setdefault(conv_id, []).append(member_id)
+    return tuple((conv_id, tuple(members)) for conv_id, members in grouped.items())
+
+
 async def update_profile(
-    session: AsyncSession, user: User, update_data: ProfileUpdate
-) -> ProfileResponse:
-    for field, value in update_data.model_dump(exclude_unset=True).items():
-        setattr(user, field, value)
-    await session.flush()
-    result = profile_response(user)
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    update_data: ProfileUpdate,
+    *,
+    avatar_upload_dir: str | None = None,
+) -> ProfileUpdateOutcome:
+    user = await _begin_write(session, auth)
+    old_custom_id = extract_custom_avatar_id(user.avatar_url)
+    payload_fields = update_data.model_dump(exclude_unset=True)
+    if "avatar_url" in payload_fields:
+        incoming_avatar = payload_fields["avatar_url"]
+        if (
+            extract_custom_avatar_id(incoming_avatar) is not None
+            and incoming_avatar != user.avatar_url
+        ):
+            await session.rollback()
+            raise UserOperationError(422, "Unsupported avatar.")
+    try:
+        for field, value in payload_fields.items():
+            setattr(user, field, value)
+        user.updated_at = utc_now()
+        await session.flush()
+        result = profile_response(user)
+        affected = await _active_conversation_peers(session, user.id)
+        await session.commit()
+    except UserOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+    new_custom_id = extract_custom_avatar_id(result.avatar_url)
+    if (
+        avatar_upload_dir is not None
+        and old_custom_id is not None
+        and old_custom_id != new_custom_id
+    ):
+        remove_avatar_file(avatar_upload_dir, old_custom_id)
+
+    return ProfileUpdateOutcome(profile=result, affected_conversations=affected)
+
+
+async def save_custom_avatar(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    session_id: UUID,
+    avatar_id: str,
+    display_name: str | None,
+    avatar_upload_dir: str,
+) -> ProfileUpdateOutcome:
     await session.commit()
-    return result
+    await session.execute(text("BEGIN IMMEDIATE"))
+    try:
+        current = await session.scalar(
+            select(Session)
+            .where(Session.id == session_id)
+            .execution_options(populate_existing=True)
+        )
+        user = await session.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .execution_options(populate_existing=True)
+        )
+        if (
+            current is None
+            or current.user_id != user_id
+            or current.revoked_at is not None
+            or current.expires_at <= utc_now()
+            or user is None
+            or user.deleted_at is not None
+        ):
+            await session.rollback()
+            raise UserOperationError(401, "Unauthorized.")
+
+        old_custom_id = extract_custom_avatar_id(user.avatar_url)
+        user.avatar_url = build_custom_avatar_url(avatar_id)
+        if display_name is not None:
+            user.display_name = display_name
+        user.updated_at = utc_now()
+        await session.flush()
+        result = profile_response(user)
+        affected = await _active_conversation_peers(session, user_id)
+        await session.commit()
+    except (UserOperationError, AvatarValidationError):
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+    if old_custom_id is not None and old_custom_id != avatar_id:
+        remove_avatar_file(avatar_upload_dir, old_custom_id)
+
+    return ProfileUpdateOutcome(profile=result, affected_conversations=affected)
+
+
+async def authorize_custom_avatar_read(session: AsyncSession, avatar_id: str) -> bool:
+    expected_url = build_custom_avatar_url(avatar_id)
+    owner_id = await session.scalar(
+        select(User.id).where(
+            User.avatar_url == expected_url,
+            User.deleted_at.is_(None),
+        )
+    )
+    return owner_id is not None
 
 
 async def create_delete_challenge(
@@ -150,6 +293,7 @@ async def delete_account(
     user = await _begin_write(session, auth)
     user_id = user.id
     old_phone = user.phone_number
+    old_custom_avatar_id = extract_custom_avatar_id(user.avatar_url)
     now = utc_now()
     try:
         challenge = await session.get(OTPChallenge, payload.challenge_id)
@@ -274,6 +418,7 @@ async def delete_account(
         return AccountDeletionOutcome(
             deleted_user_id=user_id,
             affected_conversations=tuple(affected_conversations),
+            removed_custom_avatar_id=old_custom_avatar_id,
         )
     except UserOperationError:
         await session.rollback()

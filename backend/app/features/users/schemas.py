@@ -11,11 +11,34 @@ from pydantic import (
     model_validator,
 )
 
+from app.features.users.avatars import extract_custom_avatar_id
+
 LEGACY_AVATAR_PATHS = frozenset(
     f"/avatars/avatar-{number:02d}.svg" for number in range(1, 9)
 )
+PORTRAIT_AVATAR_NUMBERS = (
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    17,
+    18,
+    19,
+    20,
+    21,
+    23,
+)
 PORTRAIT_AVATAR_PATHS = frozenset(
-    f"/avatars/avatar-{number:02d}.webp" for number in range(1, 25)
+    f"/avatars/avatar-{number:02d}.webp" for number in PORTRAIT_AVATAR_NUMBERS
 )
 AVATAR_PATHS = LEGACY_AVATAR_PATHS | PORTRAIT_AVATAR_PATHS
 GROUP_AVATAR_PATHS = LEGACY_AVATAR_PATHS
@@ -50,9 +73,36 @@ class ProfileUpdate(BaseModel):
     @field_validator("avatar_url")
     @classmethod
     def validate_avatar_url(cls, value: str | None) -> str | None:
-        if value is not None and value not in AVATAR_PATHS:
+        if (
+            value is not None
+            and value not in AVATAR_PATHS
+            and extract_custom_avatar_id(value) is None
+        ):
             raise ValueError("Unsupported avatar.")
         return value
+
+
+class AvatarUploadTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_type: str = Field(min_length=1, max_length=128)
+    size_bytes: int = Field(gt=0)
+    display_name: str | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed or len(trimmed) > 100:
+            raise ValueError("Display name must contain 1 to 100 characters.")
+        return trimmed
+
+
+class AvatarUploadTicketResponse(BaseModel):
+    upload_ticket: str
+    max_bytes: int
 
 
 class ProfileResponse(BaseModel):

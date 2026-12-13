@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     auth_cookie_secure: bool = False
     upload_dir: str = str(BACKEND_DIR / "uploads")
     max_attachment_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    avatar_upload_dir: str = str(BACKEND_DIR / "uploads" / "avatars")
+    max_avatar_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

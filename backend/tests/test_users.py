@@ -155,7 +155,7 @@ def test_profile_update_persists_and_auth_reports_completion(profile_context):
     assert (
         client.get("/api/v1/users/me").json()["avatar_url"] == "/avatars/avatar-08.svg"
     )
-    for portrait in ("/avatars/avatar-01.webp", "/avatars/avatar-24.webp"):
+    for portrait in ("/avatars/avatar-01.webp", "/avatars/avatar-23.webp"):
         response = client.patch(
             "/api/v1/users/me",
             headers=headers,
@@ -178,6 +178,8 @@ def test_profile_update_persists_and_auth_reports_completion(profile_context):
         {"avatar_url": "https://example.test/image.svg"},
         {"avatar_url": "javascript:alert(1)"},
         {"avatar_url": "/avatars/avatar-09.svg"},
+        {"avatar_url": "/avatars/avatar-14.webp"},
+        {"avatar_url": "/avatars/avatar-24.webp"},
         {"avatar_url": "/avatars/avatar-25.webp"},
         {"id": 1},
         {"phone_number": "+12025550104"},

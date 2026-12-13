@@ -53,9 +53,10 @@ test-results/
 # Logs
 *.log
 
-# Local uploaded attachments
+# Local uploaded attachments and custom avatars
 backend/uploads/
 uploads/
+backend/avatars/
 
 # IDE and editor files
 .vscode/

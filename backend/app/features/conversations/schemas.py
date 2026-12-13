@@ -10,6 +10,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.features.conversations.avatars import extract_custom_group_avatar_id
 from app.features.users.schemas import GROUP_AVATAR_PATHS
 
 
@@ -23,6 +24,15 @@ class GroupConversationCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     member_ids: list[int] = Field(min_length=1, max_length=99)
     avatar_url: str | None = None
+    staged_avatar_token: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def reject_dual_avatar(self):
+        if self.avatar_url is not None and self.staged_avatar_token is not None:
+            raise ValueError(
+                "Specify either a predefined avatar or an uploaded photo, not both."
+            )
+        return self
 
     @field_validator("name")
     @classmethod
@@ -45,6 +55,34 @@ class GroupConversationCreate(BaseModel):
         if value is not None and value not in GROUP_AVATAR_PATHS:
             raise ValueError("Unsupported group avatar.")
         return value
+
+
+class GroupAvatarUploadTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_type: str = Field(min_length=1, max_length=128)
+    size_bytes: int = Field(gt=0)
+    name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value or len(value) > 100:
+            raise ValueError("Group name must contain 1 to 100 characters.")
+        return value
+
+
+class GroupAvatarUploadTicketResponse(BaseModel):
+    upload_ticket: str
+    max_bytes: int
+
+
+class StagedGroupAvatarResponse(BaseModel):
+    staged_avatar_token: str
+    expires_in: int
 
 
 class GroupMemberAdd(BaseModel):
@@ -88,7 +126,11 @@ class GroupNameUpdate(BaseModel):
     @field_validator("avatar_url")
     @classmethod
     def valid_avatar(cls, value: str | None) -> str | None:
-        if value is not None and value not in GROUP_AVATAR_PATHS:
+        if (
+            value is not None
+            and value not in GROUP_AVATAR_PATHS
+            and extract_custom_group_avatar_id(value) is None
+        ):
             raise ValueError("Unsupported group avatar.")
         return value
 
@@ -140,4 +182,20 @@ class ConversationResponse(BaseModel):
             aware = value.replace(tzinfo=UTC)
         else:
             aware = value.astimezone(UTC)
+        return aware.isoformat().replace("+00:00", "Z")
+
+
+class ReadAllConversationsResponse(BaseModel):
+    marked_conversation_ids: list[int]
+    updated_receipt_count: int
+    excluded_unread_count: int
+    read_at: datetime | None
+
+    @field_serializer("read_at")
+    def serialize_read_at(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        aware = (
+            value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        )
         return aware.isoformat().replace("+00:00", "Z")

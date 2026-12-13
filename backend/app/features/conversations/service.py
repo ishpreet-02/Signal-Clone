@@ -1,7 +1,9 @@
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,13 +11,22 @@ from app.core.time import utc_now
 from app.features.auth.dependencies import AuthenticationContext
 from app.features.auth.models import Session
 from app.features.contacts.models import Contact
+from app.features.conversations.avatars import (
+    StagedGroupAvatarData,
+    build_custom_group_avatar_url,
+    extract_custom_group_avatar_id,
+    group_avatar_ticket_store,
+    remove_group_avatar_file,
+)
 from app.features.conversations.models import Conversation, ConversationMember
 from app.features.conversations.schemas import (
     ConversationParticipantResponse,
     ConversationResponse,
     GroupConversationCreate,
+    ReadAllConversationsResponse,
 )
 from app.features.messages.models import Attachment, Message, MessageReceipt
+from app.features.messages.schemas import ReceiptUpdate
 from app.features.users.models import User
 
 
@@ -140,9 +151,29 @@ async def create_or_get_direct_conversation(
 async def create_group_conversation(
     session: AsyncSession, auth: AuthenticationContext, payload: GroupConversationCreate
 ) -> ConversationResponse:
+    staged_avatar: StagedGroupAvatarData | None = None
+    if payload.staged_avatar_token is not None:
+        staged_avatar = await group_avatar_ticket_store.claim_staged_upload(
+            payload.staged_avatar_token,
+            user_id=auth.user.id,
+            session_id=auth.session.id,
+        )
+        if staged_avatar is None:
+            raise ConversationOperationError(
+                422,
+                "Uploaded group photo expired or is invalid. Please upload again.",
+            )
+
     if auth.user.id in payload.member_ids:
+        if staged_avatar is not None:
+            remove_group_avatar_file(staged_avatar.avatar_dir, staged_avatar.avatar_id)
         raise ConversationOperationError(422, "You are already included in the group.")
-    await _begin_write(session, auth)
+    try:
+        await _begin_write(session, auth)
+    except Exception:
+        if staged_avatar is not None:
+            remove_group_avatar_file(staged_avatar.avatar_dir, staged_avatar.avatar_id)
+        raise
     try:
         users = set(
             await session.scalars(
@@ -166,10 +197,15 @@ async def create_group_conversation(
                 409, "Groups can include only your saved contacts."
             )
         now = utc_now()
+        avatar_url = (
+            build_custom_group_avatar_url(staged_avatar.avatar_id)
+            if staged_avatar is not None
+            else payload.avatar_url
+        )
         conversation = Conversation(
             type="group",
             name=payload.name,
-            avatar_url=payload.avatar_url,
+            avatar_url=avatar_url,
             created_by_id=auth.user.id,
             created_at=now,
             updated_at=now,
@@ -202,9 +238,13 @@ async def create_group_conversation(
         return result
     except ConversationOperationError:
         await session.rollback()
+        if staged_avatar is not None:
+            remove_group_avatar_file(staged_avatar.avatar_dir, staged_avatar.avatar_id)
         raise
     except Exception:
         await session.rollback()
+        if staged_avatar is not None:
+            remove_group_avatar_file(staged_avatar.avatar_dir, staged_avatar.avatar_id)
         raise
 
 
@@ -410,6 +450,49 @@ async def leave_group(
     return participant_ids
 
 
+async def _cleanup_unreferenced_group_avatar(
+    session: AsyncSession, avatar_upload_dir: str | None, old_avatar_id: str | None
+) -> None:
+    if avatar_upload_dir is None or old_avatar_id is None:
+        return
+    expected_url = build_custom_group_avatar_url(old_avatar_id)
+    still_referenced = await session.scalar(
+        select(Conversation.id).where(Conversation.avatar_url == expected_url)
+    )
+    if still_referenced is None:
+        remove_group_avatar_file(avatar_upload_dir, old_avatar_id)
+
+
+async def ensure_group_avatar_admin(
+    session: AsyncSession, auth: AuthenticationContext, conversation_id: int
+) -> None:
+    _, actor = await _active_group_and_actor(session, auth, conversation_id)
+    if actor.role != "admin":
+        raise ConversationOperationError(403, "Only group admins can edit group info.")
+
+
+async def verify_active_session(
+    session: AsyncSession, *, user_id: int, session_id: UUID
+) -> None:
+    current = await session.scalar(
+        select(Session)
+        .where(Session.id == session_id)
+        .execution_options(populate_existing=True)
+    )
+    user = await session.scalar(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    )
+    if (
+        current is None
+        or current.user_id != user_id
+        or current.revoked_at is not None
+        or current.expires_at <= utc_now()
+        or user is None
+        or user.deleted_at is not None
+    ):
+        raise ConversationOperationError(401, "Unauthorized.")
+
+
 async def update_group_name(
     session: AsyncSession,
     auth: AuthenticationContext,
@@ -417,6 +500,8 @@ async def update_group_name(
     name: str | None,
     avatar_url: str | None,
     update_avatar: bool,
+    *,
+    avatar_upload_dir: str | None = None,
 ) -> ConversationResponse:
     await _begin_write(session, auth)
     try:
@@ -427,12 +512,23 @@ async def update_group_name(
             raise ConversationOperationError(
                 403, "Only group admins can edit group info."
             )
+        old_custom_id = extract_custom_group_avatar_id(conversation.avatar_url)
         if name is not None:
             conversation.name = name
         if update_avatar:
+            if (
+                extract_custom_group_avatar_id(avatar_url) is not None
+                and avatar_url != conversation.avatar_url
+            ):
+                raise ConversationOperationError(422, "Unsupported group avatar.")
             conversation.avatar_url = avatar_url
         conversation.updated_at = utc_now()
         await session.commit()
+        new_custom_id = extract_custom_group_avatar_id(conversation.avatar_url)
+        if old_custom_id is not None and old_custom_id != new_custom_id:
+            await _cleanup_unreferenced_group_avatar(
+                session, avatar_upload_dir, old_custom_id
+            )
         result = await get_conversation(session, auth.user.id, conversation_id)
         if result is None:
             raise ConversationOperationError(404, "Group not found.")
@@ -443,6 +539,96 @@ async def update_group_name(
     except Exception:
         await session.rollback()
         raise
+
+
+async def save_group_custom_avatar(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    session_id: UUID,
+    conversation_id: int,
+    avatar_id: str,
+    name: str | None,
+    avatar_upload_dir: str,
+) -> tuple[ConversationResponse, tuple[int, ...]]:
+    await session.commit()
+    await session.execute(text("BEGIN IMMEDIATE"))
+    try:
+        await verify_active_session(session, user_id=user_id, session_id=session_id)
+        row = await session.execute(
+            select(Conversation, ConversationMember)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.type == "group",
+                ConversationMember.user_id == user_id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        found = row.one_or_none()
+        if found is None:
+            raise ConversationOperationError(404, "Group not found.")
+        conversation, actor = found
+        if actor.role != "admin":
+            raise ConversationOperationError(
+                403, "Only group admins can edit group info."
+            )
+
+        old_custom_id = extract_custom_group_avatar_id(conversation.avatar_url)
+        conversation.avatar_url = build_custom_group_avatar_url(avatar_id)
+        if name is not None:
+            conversation.name = name
+        conversation.updated_at = utc_now()
+        await session.flush()
+
+        participant_ids = tuple(
+            await session.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+        )
+        await session.commit()
+
+        if old_custom_id is not None and old_custom_id != avatar_id:
+            await _cleanup_unreferenced_group_avatar(
+                session, avatar_upload_dir, old_custom_id
+            )
+
+        result = await get_conversation(session, user_id, conversation_id)
+        if result is None:
+            raise ConversationOperationError(404, "Group not found.")
+        return result, participant_ids
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def authorize_group_avatar_read(
+    session: AsyncSession, user_id: int, avatar_id: str
+) -> bool:
+    expected_url = build_custom_group_avatar_url(avatar_id)
+    found_id = await session.scalar(
+        select(Conversation.id)
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Conversation.id,
+        )
+        .where(
+            Conversation.type == "group",
+            Conversation.avatar_url == expected_url,
+            ConversationMember.user_id == user_id,
+            ConversationMember.left_at.is_(None),
+        )
+    )
+    return found_id is not None
 
 
 async def _load_conversation_responses(
@@ -912,6 +1098,161 @@ async def clear_conversation(
         if result is None:
             raise ConversationOperationError(404, "Conversation not found.")
         return result
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise
+
+
+@dataclass(frozen=True)
+class ReadAllOutcome:
+    response: ReadAllConversationsResponse
+    broadcasts: tuple[tuple[tuple[int, ...], ReceiptUpdate], ...]
+
+
+async def read_all_conversations(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+) -> ReadAllOutcome:
+    """Mark all eligible unread messages as read atomically for the actor."""
+    await _begin_write(session, auth)
+    try:
+        user_id = auth.user.id
+        unread_rows = (
+            await session.execute(
+                select(Conversation.id, Message.id, MessageReceipt)
+                .join(Message, Message.id == MessageReceipt.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    ConversationMember,
+                    and_(
+                        ConversationMember.conversation_id == Conversation.id,
+                        ConversationMember.user_id == user_id,
+                        ConversationMember.left_at.is_(None),
+                    ),
+                )
+                .where(
+                    MessageReceipt.user_id == user_id,
+                    MessageReceipt.read_at.is_(None),
+                    Message.sender_id != user_id,
+                    or_(
+                        Conversation.type == "direct",
+                        Message.created_at >= ConversationMember.joined_at,
+                    ),
+                    or_(
+                        ConversationMember.cleared_through_message_id.is_(None),
+                        Message.id > ConversationMember.cleared_through_message_id,
+                    ),
+                    or_(
+                        Conversation.type == "group",
+                        Conversation.message_request_status.is_(None),
+                        Conversation.message_request_status == "accepted",
+                        and_(
+                            Conversation.message_request_status == "pending",
+                            Conversation.message_requester_id == user_id,
+                        ),
+                    ),
+                )
+                .order_by(Conversation.id.asc(), Message.id.asc())
+            )
+        ).all()
+
+        excluded_unread_count = (
+            await session.scalar(
+                select(func.count(func.distinct(Conversation.id)))
+                .join(Message, Message.conversation_id == Conversation.id)
+                .join(MessageReceipt, MessageReceipt.message_id == Message.id)
+                .join(
+                    ConversationMember,
+                    and_(
+                        ConversationMember.conversation_id == Conversation.id,
+                        ConversationMember.user_id == user_id,
+                        ConversationMember.left_at.is_(None),
+                    ),
+                )
+                .where(
+                    Conversation.type == "direct",
+                    Conversation.message_request_status == "pending",
+                    Conversation.message_requester_id != user_id,
+                    MessageReceipt.user_id == user_id,
+                    MessageReceipt.read_at.is_(None),
+                    Message.sender_id != user_id,
+                    or_(
+                        ConversationMember.cleared_through_message_id.is_(None),
+                        Message.id > ConversationMember.cleared_through_message_id,
+                    ),
+                )
+            )
+            or 0
+        )
+
+        if not unread_rows:
+            await session.commit()
+            return ReadAllOutcome(
+                response=ReadAllConversationsResponse(
+                    marked_conversation_ids=[],
+                    updated_receipt_count=0,
+                    excluded_unread_count=excluded_unread_count,
+                    read_at=None,
+                ),
+                broadcasts=(),
+            )
+
+        now = utc_now()
+        marked_ids: list[int] = []
+        seen_conv_ids: set[int] = set()
+        changed_by_conv: list[tuple[int, ReceiptUpdate]] = []
+        for conversation_id, message_id, receipt in unread_rows:
+            if conversation_id not in seen_conv_ids:
+                seen_conv_ids.add(conversation_id)
+                marked_ids.append(conversation_id)
+            if receipt.delivered_at is None:
+                receipt.delivered_at = now
+            receipt.read_at = max(receipt.delivered_at, now)
+            changed_by_conv.append(
+                (
+                    conversation_id,
+                    ReceiptUpdate(
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        user_id=user_id,
+                        delivered_at=receipt.delivered_at,
+                        read_at=receipt.read_at,
+                    ),
+                )
+            )
+
+        participant_rows = (
+            await session.execute(
+                select(
+                    ConversationMember.conversation_id,
+                    ConversationMember.user_id,
+                ).where(
+                    ConversationMember.conversation_id.in_(marked_ids),
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+        ).all()
+        participants_by_conv: dict[int, list[int]] = defaultdict(list)
+        for conv_id, member_id in participant_rows:
+            participants_by_conv[conv_id].append(member_id)
+
+        await session.commit()
+        broadcasts = tuple(
+            (tuple(participants_by_conv.get(conv_id, (user_id,))), update)
+            for conv_id, update in changed_by_conv
+        )
+        return ReadAllOutcome(
+            response=ReadAllConversationsResponse(
+                marked_conversation_ids=marked_ids,
+                updated_receipt_count=len(changed_by_conv),
+                excluded_unread_count=excluded_unread_count,
+                read_at=now,
+            ),
+            broadcasts=broadcasts,
+        )
     except ConversationOperationError:
         await session.rollback()
         raise
