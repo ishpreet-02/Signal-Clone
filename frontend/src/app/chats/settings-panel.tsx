@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import { useTheme, type ThemePreference } from "@/theme/theme-provider";
 import { useChatStore } from "./chat-store-provider";
 import { ComingSoonDialog, ConfirmationDialog, DialogFrame } from "./conversation-dialogs";
 
@@ -237,11 +238,111 @@ function ProfileSection() {
 }
 
 function AccountSection() {
-  const { user, logout } = useAuth();
+  const { user, logout, getCsrfToken, clearAuthenticatedState, refreshSession } = useAuth();
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [comingSoon, setComingSoon] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [challengeBusy, setChallengeBusy] = useState(false);
+  const [confirmationText, setConfirmationText] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deleteInFlight = useRef(false);
+  const deleteTitleId = useId();
+
+  async function requestDeleteChallenge() {
+    setChallengeBusy(true);
+    setDeleteError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/users/me/delete-challenge", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Please sign in again.");
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to issue a verification challenge.");
+      }
+      const data = (await response.json()) as { challenge_id?: string };
+      if (!data.challenge_id) {
+        throw new Error("Unable to issue a verification challenge.");
+      }
+      setChallengeId(data.challenge_id);
+    } catch (cause) {
+      setChallengeId(null);
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Unable to issue a verification challenge.",
+      );
+    } finally {
+      setChallengeBusy(false);
+    }
+  }
+
+  function openDeleteDialog() {
+    setConfirmationText("");
+    setOtpCode("");
+    setDeleteError("");
+    setChallengeId(null);
+    setDeleteOpen(true);
+    void requestDeleteChallenge();
+  }
+
+  async function submitDeleteAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (deleteInFlight.current) return;
+    if (confirmationText.trim() !== "DELETE") {
+      setDeleteError('Type DELETE in uppercase to confirm account deletion.');
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode.trim())) {
+      setDeleteError("Enter the 6-digit verification code.");
+      return;
+    }
+    if (!challengeId) {
+      setDeleteError("Request a verification code before deleting your account.");
+      return;
+    }
+    deleteInFlight.current = true;
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch("/api/v1/users/me", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          confirmation: "DELETE",
+          challenge_id: challengeId,
+          otp: otpCode.trim(),
+        }),
+      });
+      if (response.status === 401) {
+        setDeleteOpen(false);
+        clearAuthenticatedState();
+        return;
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to delete your account.");
+      }
+      setDeleteOpen(false);
+      clearAuthenticatedState();
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof Error ? cause.message : "Unable to delete your account.",
+      );
+    } finally {
+      deleteInFlight.current = false;
+      setDeleteBusy(false);
+    }
+  }
 
   async function performLogout() {
     setLoggingOut(true);
@@ -290,10 +391,10 @@ function AccountSection() {
         <div className="settings-row">
           <div>
             <strong>Delete account</strong>
-            <span>Coming soon · Account deletion is not implemented</span>
+            <span>Permanently erase your profile, contacts, and active sessions</span>
           </div>
-          <button type="button" className="settings-secondary-button" onClick={() => setComingSoon("Delete account")}>
-            Unavailable
+          <button type="button" className="settings-danger-button" onClick={openDeleteDialog}>
+            Delete account
           </button>
         </div>
       </div>
@@ -308,6 +409,100 @@ function AccountSection() {
         onCancel={() => setConfirmLogout(false)}
         onConfirm={() => void performLogout()}
       />
+      <DialogFrame
+        open={deleteOpen}
+        onClose={() => {
+          if (!deleteBusy) setDeleteOpen(false);
+        }}
+        labelledBy={deleteTitleId}
+        panelClass="confirmation-dialog delete-account-dialog"
+      >
+        <form onSubmit={(event) => void submitDeleteAccount(event)} noValidate>
+          <h2 id={deleteTitleId}>Delete your account?</h2>
+          <p className="delete-account-copy">
+            This action is permanent. Your profile, phone association, contacts, and all active sessions on every device will be deleted immediately.
+            Other participants may retain existing messages in shared conversations under a Deleted account label.
+          </p>
+          <p className="delete-account-note">
+            Demo confirmation uses mock OTP <strong>123456</strong> and does not verify real phone carrier ownership.
+          </p>
+          <label className="settings-field">
+            <span>Type DELETE to confirm</span>
+            <input
+              type="text"
+              value={confirmationText}
+              onChange={(event) => {
+                setConfirmationText(event.target.value);
+                setDeleteError("");
+              }}
+              placeholder="DELETE"
+              autoComplete="off"
+              disabled={deleteBusy}
+              data-dialog-initial-focus
+            />
+          </label>
+          <label className="settings-field">
+            <span>Verification code</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={otpCode}
+              onChange={(event) => {
+                setOtpCode(event.target.value);
+                setDeleteError("");
+              }}
+              placeholder="123456"
+              disabled={deleteBusy}
+            />
+          </label>
+          <div className="delete-account-challenge-row">
+            <span>
+              {challengeBusy
+                ? "Issuing verification code…"
+                : challengeId
+                  ? "Verification challenge ready."
+                  : "No active verification challenge."}
+            </span>
+            <button
+              type="button"
+              className="settings-text-button"
+              onClick={() => void requestDeleteChallenge()}
+              disabled={challengeBusy || deleteBusy}
+            >
+              {challengeId ? "New code" : "Request code"}
+            </button>
+          </div>
+          {deleteError && (
+            <p className="settings-feedback is-error" role="alert">
+              {deleteError}
+            </p>
+          )}
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="dialog-secondary"
+              onClick={() => setDeleteOpen(false)}
+              disabled={deleteBusy}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="dialog-danger"
+              disabled={
+                deleteBusy ||
+                challengeBusy ||
+                !challengeId ||
+                confirmationText.trim() !== "DELETE" ||
+                !/^\d{6}$/.test(otpCode.trim())
+              }
+            >
+              {deleteBusy ? "Deleting account…" : "Delete account"}
+            </button>
+          </div>
+        </form>
+      </DialogFrame>
       <ComingSoonDialog feature={comingSoon} open={!!comingSoon} onClose={() => setComingSoon("")} />
     </div>
   );
@@ -490,27 +685,49 @@ function NotificationsSection() {
 }
 
 function AppearanceSection() {
+  const { preference, resolvedTheme, setTheme } = useTheme();
+  const options: Array<{ id: ThemePreference; label: string }> = [
+    { id: "light", label: "Light" },
+    { id: "dark", label: "Dark" },
+    { id: "system", label: "System default" },
+  ];
+  const summaryText =
+    preference === "system"
+      ? `System default (${resolvedTheme === "dark" ? "Dark" : "Light"})`
+      : preference === "dark"
+        ? "Dark mode is active"
+        : "Light mode is active";
+
   return (
     <div className="settings-section-stack">
       <div className="settings-card">
-        <div className="settings-row">
+        <div className="settings-row settings-row-wrap">
           <div>
             <strong>Theme</strong>
-            <span>Light mode is active</span>
+            <span>{summaryText}</span>
           </div>
-          <span className="settings-pill is-active">Light</span>
-        </div>
-        <div className="settings-row">
-          <div>
-            <strong>Dark mode &amp; system theme</strong>
-            <span>Optional feature · Not implemented in this build</span>
+          <div className="theme-choice-group" role="radiogroup" aria-label="Theme preference">
+            {options.map((option) => {
+              const active = preference === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`theme-choice-button${active ? " is-selected" : ""}`}
+                  onClick={() => setTheme(option.id)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
-          <span className="settings-pill">Coming soon</span>
         </div>
         <div className="settings-row">
           <div>
             <strong>Chat color &amp; wallpaper</strong>
-            <span>Default Signal Desktop light chat surface</span>
+            <span>Default Signal Desktop surface for the selected theme</span>
           </div>
           <span className="settings-pill">Coming soon</span>
         </div>
@@ -554,7 +771,7 @@ function AboutSection() {
         <div className="settings-row">
           <div>
             <strong>Placeholder features</strong>
-            <span>Voice/video calls, stories, linked devices, attachments, and dark mode are Coming Soon.</span>
+            <span>Voice/video calls, stories, linked devices, and notification toggles are Coming Soon.</span>
           </div>
         </div>
         <div className="settings-row">

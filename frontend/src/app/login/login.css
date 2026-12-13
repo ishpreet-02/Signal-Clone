@@ -38,3 +38,23 @@
   .login-content { margin-top: 9vh; }
   .login-content h1 { font-size: 25px; }
 }
+
+:root[data-theme="dark"] .login-page { background: #14161a; color: #eef1f5; }
+:root[data-theme="dark"] .login-back,
+:root[data-theme="dark"] .verify-change,
+:root[data-theme="dark"] .profile-retry { color: #8fb0ff; }
+:root[data-theme="dark"] .login-success,
+:root[data-theme="dark"] .verify-phone,
+:root[data-theme="dark"] .profile-status,
+:root[data-theme="dark"] .country-chevron,
+:root[data-theme="dark"] .country-option-code { color: #a7adb8; }
+:root[data-theme="dark"] .phone-form input,
+:root[data-theme="dark"] .phone-form select,
+:root[data-theme="dark"] .calling-code,
+:root[data-theme="dark"] .phone-form .country-trigger,
+:root[data-theme="dark"] .otp-boxes span { border-color: #383c47; background: #1f2228; color: #eef1f5; }
+:root[data-theme="dark"] .country-menu { border-color: #383c47; background: #22252c; color: #eef1f5; }
+:root[data-theme="dark"] .country-option.is-active { background: #283556; }
+:root[data-theme="dark"] .login-error,
+:root[data-theme="dark"] .country-empty,
+:root[data-theme="dark"] .verify-expired { color: #ff8f8a; }
