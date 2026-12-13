@@ -52,7 +52,7 @@ All frontend and backend application code was implemented independently for this
   - Persistent database-backed sessions (`sessions` table) paired with HttpOnly `HS256` JWT cookies, session revocation on logout, and HMAC-SHA256 CSRF validation.
 - **Profile, Account & Theme Management:**
   - Initial profile setup (`/setup-profile`) and settings editing (`/settings` or in-app `SettingsModal`).
-  - Display name updates (`1–100` trimmed characters), 8 SVG avatar choices (`/avatars/avatar-01.svg`–`/avatars/avatar-08.svg`), and confirmed sign-out.
+  - Display name updates (`1–100` trimmed characters), local CC0-1.0 profile portraits, legacy SVG compatibility mapping, custom profile photo upload (`JPEG`, `PNG`, `WebP` up to `5 MB`, Pillow-decoded, EXIF-stripped, resized to `<= 512×512` WebP stored under `AVATAR_UPLOAD_DIR`, `/data/avatars` in Railway), avatar replacement/removal cleanup, and confirmed sign-out.
   - Permanent account deletion (`POST /api/v1/users/me/delete-challenge`, `DELETE /api/v1/users/me`) requiring CSRF, exact `Origin`, `"DELETE"` confirmation, and mock-OTP verification: revokes all active sessions, invalidates tickets and WebSockets, deletes contacts, deterministically promotes the earliest active group member when deleting the sole admin, and anonymizes the user row (`Deleted account` tombstone) while preserving shared conversation histories.
   - Functional **Dark Mode** (`Light`, `Dark`, `System default`) via `ThemeProvider` and `[data-theme="dark"]` CSS tokens persisted in `localStorage` (`signal_theme`) with zero-flash root initialization.
 - **Contacts & Direct Messaging:**
@@ -60,6 +60,7 @@ All frontend and backend application code was implemented independently for this
   - Canonical `min:max` direct conversation creation/reuse (`POST /api/v1/conversations/direct`).
   - Incoming message requests (`pending` / `accepted` / `blocked`) with `Accept`, `Block`, and blocker-only `Unblock` workflows (restoring prior `accepted` vs `pending` state cleanly), request cards (`Name not verified` badge), and read-receipt suppression until acceptance.
   - Persistent per-user `Clear conversation` (`POST /api/v1/conversations/{id}/clear`) backed by `conversation_members.cleared_through_message_id`, hiding prior history/previews/unread counts only for the clearing member without deleting shared messages or altering other participants' histories or receipts.
+  - Bulk **Read All** (`POST /api/v1/conversations/read-all`) from the Chats sidebar dropdown, atomically marking eligible direct and group unread receipts as read for the authenticated user, broadcasting `receipt.updated` over WebSockets, and preserving incoming pending message requests, blocked conversations, group `joined_at` bounds, and clear-history watermarks.
 - **Real-Time Messaging, Emojis, Attachments, Receipts, Presence & Unread State:**
   - Durable message persistence via REST (`POST /api/v1/conversations/{id}/messages`) with client-generated UUIDv4 `client_message_id` idempotency.
   - Built-in searchable, categorized **emoji picker** (`emoji-picker.tsx`) inserting directly at the composer cursor with emoji+text SQLite and WebSocket persistence.
@@ -67,8 +68,8 @@ All frontend and backend application code was implemented independently for this
   - Post-commit WebSocket broadcasting (`message.created`, `conversation.updated`, `receipt.updated`, `typing.updated`, `presence.updated`).
   - Per-recipient `sent` / `delivered` / `read` receipts, server-derived unread counts, activity-based conversation sorting, throttled typing indicators, online/last-seen presence, and `after_id` catch-up sync after WebSocket reconnects.
 - **Groups & Administration:**
-  - Group creation (`POST /api/v1/conversations/groups`) up to 100 active members restricted to the actor's saved contacts.
-  - Group administrator permissions (`admin` vs `member`): edit group name and avatar, add saved contacts, remove members, and `Leave group` protection preventing the sole admin from abandoning active members.
+  - Group creation (`POST /api/v1/conversations/groups`) up to 100 active members restricted to the actor's saved contacts, with optional predefined group icons or custom group picture upload (`JPEG`, `PNG`, `WebP` up to `5 MB`, Pillow-sanitized `<= 512×512` WebP stored under `<AVATAR_UPLOAD_DIR>/groups` via single-use staged upload tickets).
+  - Group administrator permissions (`admin` vs `member`): edit group name, select predefined group avatars, upload/replace custom group pictures (`POST /api/v1/conversations/{id}/avatar/ticket` & `POST /api/v1/conversations/{id}/avatar`), or restore the default group icon; add saved contacts, remove members, and `Leave group` protection preventing the sole admin from abandoning active members. Group picture retrieval (`GET /api/v1/conversations/avatars/{avatar_id}`) is restricted to active group members and preserved if the uploader later leaves or deletes their account.
   - Membership history boundary: newly added or re-added members only retrieve messages and unread counts created at or after their active `joined_at` timestamp.
 
 ### Mandatory Placeholders & Deferred Features
@@ -89,8 +90,8 @@ All frontend and backend application code was implemented independently for this
 | **Frontend Framework** | Next.js (App Router, Turbopack) | `16.5.1` (`frontend/package.json`) |
 | **UI Library & Language** | React, TypeScript | `React 19.3.1`, `TypeScript ^5` |
 | **Styling & Phone Utils** | Scoped CSS, Tailwind CSS, `libphonenumber-js`, `flag-icons` | `Tailwind 4.3.3` |
-| **Frontend Linting & Tests** | ESLint (`eslint-config-next`), Node test runner (`node --test`) | 17 REST proxy unit tests |
-| **Backend Runtime & API** | Python, FastAPI, Pydantic / Pydantic Settings, Uvicorn | `Python 3.13`, `FastAPI 0.168.0`, `Uvicorn 0.56.0` |
+| **Frontend Linting & Tests** | ESLint (`eslint-config-next`), Node test runner (`node --test`) | 25 frontend unit tests (21 proxy, 2 avatar catalog, 2 composer) |
+| **Backend Runtime & API** | Python, FastAPI, Pydantic / Pydantic Settings, Uvicorn, Pillow | `Python 3.13`, `FastAPI 0.168.0`, `Uvicorn 0.56.0`, `Pillow 13.0.0` |
 | **ORM & Database** | Async SQLAlchemy, `aiosqlite`, SQLite (WAL + FK ON), Alembic | `SQLAlchemy 2.1.10`, `aiosqlite 0.22.1`, `Alembic 1.20.1` |
 | **Auth & Real-Time** | `PyJWT`, WebSockets (`websockets` / Starlette) | `PyJWT 2.15.1`, `websockets 17.4` |
 | **Backend Quality & Tests** | `pytest`, `httpx2`, `ruff` | `backend/requirements-dev.txt` |
@@ -270,6 +271,8 @@ Defined in `backend/app/core/config.py` and `backend/.env.example`:
 | `AUTH_COOKIE_SECURE` | Server-only | Optional | `false` | Set `true` over HTTPS in production |
 | `UPLOAD_DIR` | Server-only | Optional | `uploads` (`backend/uploads` locally; `/data/uploads` in prod) | Directory for opaque persistent attachment files (relative paths resolve under `backend/`) |
 | `MAX_ATTACHMENT_BYTES` | Server-only | Optional | `10485760` (`10 MB`) | Server-enforced per-attachment size cap in bytes |
+| `AVATAR_UPLOAD_DIR` | Server-only | Optional | `uploads/avatars` (`backend/uploads/avatars` locally; `/data/avatars` in prod) | Directory for opaque persistent custom profile avatar `.webp` files |
+| `MAX_AVATAR_BYTES` | Server-only | Optional | `5242880` (`5 MB`) | Server-enforced custom profile photo upload size cap in bytes |
 
 ### Frontend (`frontend/.env.local`)
 
@@ -459,7 +462,10 @@ All REST API endpoints are served by FastAPI under `/api/v1` (except `/health`) 
 | **Auth** | `POST /api/v1/auth/ws-ticket` | Issue single-use 30s WebSocket auth ticket (max 5/min/session) | Auth cookie + Origin + `X-CSRF-Token` |
 | **Auth** | `POST /api/v1/auth/logout` | Revoke DB `Session` (`revoked_at`) & delete auth cookie (`204`) | Auth cookie + Origin + `X-CSRF-Token` |
 | **Users** | `GET /api/v1/users/me` | Fetch authenticated user's profile | Auth cookie |
-| **Users** | `PATCH /api/v1/users/me` | Update `display_name` / `avatar_url` | Auth cookie + Origin + `X-CSRF-Token` |
+| **Users** | `PATCH /api/v1/users/me` | Update `display_name` / `avatar_url` (cleans up replaced/removed custom avatar files) | Auth cookie + Origin + `X-CSRF-Token` |
+| **Users** | `POST /api/v1/users/me/avatar/ticket` | Issue 60s single-use custom avatar upload ticket (`<= 5 MB`, JPEG/PNG/WebP) | Auth cookie + Origin + `X-CSRF-Token` |
+| **Users** | `POST /api/v1/users/me/avatar` | Direct-to-backend upload (`X-Upload-Ticket`), strips EXIF, resizes `<= 512×512` WebP | Exact `Origin` + single-use upload ticket + active session |
+| **Users** | `GET /api/v1/users/avatars/{avatar_id}` | Serve active custom avatar WebP with `nosniff` and private immutable cache | Auth cookie + active DB owner match (`404` otherwise) |
 | **Users** | `POST /api/v1/users/me/delete-challenge` | Issue mock-OTP challenge for account deletion reauth | Auth cookie + Origin + `X-CSRF-Token` |
 | **Users** | `DELETE /api/v1/users/me` | Permanently tombstone account, revoke sessions/WS, transfer group admin (`204`) | Auth cookie + Origin + `X-CSRF-Token` + `"DELETE"` + OTP |
 | **Contacts** | `GET /api/v1/contacts` | List saved contacts (optional `?search=`) | Auth cookie |
@@ -468,11 +474,17 @@ All REST API endpoints are served by FastAPI under `/api/v1` (except `/health`) 
 | **Conversations** | `GET /api/v1/conversations` | List active conversations ordered by latest activity | Auth cookie |
 | **Conversations** | `GET /api/v1/conversations/{conversation_id}` | Fetch single active conversation metadata | Auth cookie + active membership |
 | **Conversations** | `POST /api/v1/conversations/{conversation_id}/clear` | Set per-member `cleared_through_message_id` watermark | Auth cookie + Origin + `X-CSRF-Token` + active membership |
+| **Conversations** | `POST /api/v1/conversations/read-all` | Atomically mark all eligible unread direct & group receipts as read | Auth cookie + Origin + `X-CSRF-Token` + request/history rules |
 | **Conversations** | `POST /api/v1/conversations/direct` | Create or retrieve canonical direct conversation | Auth cookie + Origin + `X-CSRF-Token` |
 | **Requests** | `POST /api/v1/conversations/{conversation_id}/request/{action}` | `accept` incoming pending request or `block` request/chat | Auth cookie + Origin + `X-CSRF-Token` + recipient/member rules |
 | **Requests** | `POST /api/v1/conversations/{conversation_id}/unblock` | Unblock blocked direct chat (restores `accepted` vs `pending` state) | Auth cookie + Origin + `X-CSRF-Token` + blocker-only (`blocked_by_id`) |
-| **Groups** | `POST /api/v1/conversations/groups` | Create group (creator=`admin`, members=saved contacts, max 100) | Auth cookie + Origin + `X-CSRF-Token` |
-| **Groups** | `PATCH /api/v1/conversations/{conversation_id}` | Update group `name` / `avatar_url` | Auth cookie + Origin + `X-CSRF-Token` + `admin` role |
+| **Groups** | `POST /api/v1/conversations/groups/avatar/ticket` | Issue 60s single-use staged group creation avatar upload ticket (`<= 5 MB`) | Auth cookie + Origin + `X-CSRF-Token` |
+| **Groups** | `POST /api/v1/conversations/groups/avatar` | Direct-to-backend staged group avatar upload (`X-Upload-Ticket`), `<= 512×512` WebP | Exact `Origin` + single-use upload ticket + active session |
+| **Groups** | `POST /api/v1/conversations/groups` | Create group (creator=`admin`, members=saved contacts, max 100, optional predefined or `staged_avatar_token`) | Auth cookie + Origin + `X-CSRF-Token` |
+| **Groups** | `POST /api/v1/conversations/{conversation_id}/avatar/ticket` | Issue 60s single-use group picture upload ticket (`<= 5 MB`) | Auth cookie + Origin + `X-CSRF-Token` + `admin` role |
+| **Groups** | `POST /api/v1/conversations/{conversation_id}/avatar` | Direct-to-backend group picture replacement (`X-Upload-Ticket`), cleans up prior custom file, broadcasts update | Exact `Origin` + single-use upload ticket + active `admin` |
+| **Groups** | `GET /api/v1/conversations/avatars/{avatar_id}` | Serve active group custom picture WebP with `nosniff` and private immutable cache | Auth cookie + active group membership (`404` otherwise) |
+| **Groups** | `PATCH /api/v1/conversations/{conversation_id}` | Update group `name` / `avatar_url` (cleans up replaced/restored custom group avatar files) | Auth cookie + Origin + `X-CSRF-Token` + `admin` role |
 | **Groups** | `GET /api/v1/conversations/{conversation_id}/members` | List active group participants | Auth cookie + active group membership |
 | **Groups** | `POST /api/v1/conversations/{conversation_id}/members` | Add saved contacts to group | Auth cookie + Origin + `X-CSRF-Token` + `admin` role |
 | **Groups** | `DELETE /api/v1/conversations/{conversation_id}/members/{member_id}` | Remove active member (blocks sole admin removing self with others) | Auth cookie + Origin + `X-CSRF-Token` + `admin` role |
@@ -558,11 +570,11 @@ node --test tests/*.test.mjs
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| **Targeted backend pytest (Phase 10)** | **12 passed, 0 failed** (`8.90s`) | Verified `test_migrations.py` (`7/7`), `test_account_deletion.py` (`3/3`), and `test_attachments.py` (`2/2`); full `pytest -q` suite (incl. 120 prior tests + 5 new Phase 10 tests) awaiting user execution |
-| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (66 Python files) |
-| **Alembic upgrade, check, seed & downgrade** | **Passed** (`0007_message_attachments`) | Verified `0001 -> 0007 -> alembic check -> python -m app.seed -> downgrade 0001 -> upgrade head -> alembic check` against isolated temporary SQLite database |
-| **Frontend Checks** | **Passed** | `node --test tests/*.test.mjs` (**21/21** passed), `npm run lint` (0 errors, 0 warnings), `npx tsc --noEmit`, and `npm run build` (`10/10` pages) |
-| **Hosted Redeploy & Multi-Browser Acceptance** | **Awaiting user execution** | Push Phase 10 commits to GitHub (`UPLOAD_DIR=/data/uploads` on Railway) and run live browser walkthrough |
+| **Targeted backend pytest (Custom Group Pictures)** | **14 passed, 0 failed** (`8.57s`) | Verified `test_group_avatars.py` (`3/3`), `test_conversations.py` (`5/5`), `test_custom_avatars.py` (`3/3`), `test_account_deletion.py` (`3/3`); prior full suite `134 passed`, full updated `pytest -q` awaiting user execution |
+| **Backend Ruff & Alembic check** | **Passed** | `ruff check .` (0 errors), `ruff format --check .` (71 Python files), and `alembic check` (`No new upgrade operations detected.`) |
+| **Frontend Lint, Typecheck & Build** | **Passed** | `npm run lint` (0 errors), `npx tsc --noEmit`, and `npm run build` (`10/10` pages) |
+| **Frontend Unit Tests** | **25 passed, 0 failed** | `api-proxy.test.mjs` (`21/21`), `avatars.test.mjs` (`2/2`), `composer-helpers.test.mjs` (`2/2`) |
+| **Hosted Redeploy & Multi-Browser Acceptance** | **Awaiting user execution** | Commit/push changes and run live multi-browser group avatar verification |
 
 ---
 

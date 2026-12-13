@@ -103,3 +103,18 @@ is selected. Deployment must account for SQLite filesystem and WAL compatibility
     opaque UUID files under `UPLOAD_DIR` (`/data/uploads` on Railway's persistent volume).
   - Message reactions, quoted replies, disappearing messages, voice/video calls,
     stories, and linked devices remain out of scope / placeholder.
+  - **Custom profile picture upload & Read All (post-Phase 10):**
+    - Custom avatars support JPEG, PNG, and WebP up to 5 MB (`MAX_AVATAR_BYTES=5242880`),
+      using CSRF-protected single-use upload tickets (`POST /api/v1/users/me/avatar/ticket`)
+      and direct-to-backend upload (`POST /api/v1/users/me/avatar`) to avoid Vercel's 4.5 MB
+      proxy limit. Images are decoded with Pillow (`pillow`), protected against decompression
+      bombs (`25M` pixels / `8192×8192` max source), EXIF-transposed, stripped of EXIF/GPS/XMP
+      metadata, resized to `<= 512×512` WebP with opaque UUID keys under `AVATAR_UPLOAD_DIR`
+      (`/data/avatars` on Railway), stored in existing `users.avatar_url` as versioned URLs
+      (`/api/v1/users/avatars/{hex}`), and served only to authenticated users when referenced
+      by an active user row. Replaced/removed avatars and deleted accounts clean up orphaned
+      custom files without disturbing predefined assets or requiring a DB migration.
+    - `Read All` (`POST /api/v1/conversations/read-all`) atomically marks eligible unread direct
+      and group receipts read for the actor while excluding incoming pending requests, blocked
+      conversations, pre-`joined_at` group history, and cleared-through messages, broadcasting
+      post-commit `receipt.updated` events over existing WebSockets.

@@ -56,6 +56,8 @@ Variables defined in `backend/app/core/config.py`:
 | `OTP_MAX_REQUESTS_PER_HOUR` | Railway | `10` | Per-phone hourly OTP request cap | No | Yes |
 | `UPLOAD_DIR` | Railway | `/data/uploads` | Persistent attachment storage directory inside the `/data` Railway volume | No | Yes |
 | `MAX_ATTACHMENT_BYTES` | Railway | `10485760` | Maximum server-enforced attachment size (`10 MB`) | No | Yes |
+| `AVATAR_UPLOAD_DIR` | Railway | `/data/avatars` | Persistent custom profile avatar directory inside the `/data` Railway volume | No | Yes |
+| `MAX_AVATAR_BYTES` | Railway | `5242880` | Maximum server-enforced custom avatar upload size (`5 MB`) | No | Yes |
 
 *(Railway also injects `PORT` automatically at runtime; `backend/app/start.py` binds Uvicorn to `0.0.0.0:$PORT`.)*
 
@@ -67,7 +69,7 @@ Variables defined in `frontend/src/app/api/v1/[...path]/route.ts` and `frontend/
 | --- | --- | --- | --- | --- | --- |
 | `BACKEND_API_URL` | Vercel *(Server-only)* | `https://signal-clone-production-1cd3475a.up.railway.app` | Upstream FastAPI origin used by Next.js `/api/v1/[...path]` proxy (must be `https://` with no path, query, or trailing route) | No *(not browser-exposed)* | Yes |
 | `NEXT_PUBLIC_BACKEND_WS_URL` | Vercel *(Browser-exposed)* | `wss://signal-clone-production-1cd3475a.up.railway.app/ws` | Direct WSS WebSocket endpoint used by client components (`wss://` required when `NODE_ENV=production`) | No | Yes |
-| `NEXT_PUBLIC_BACKEND_API_URL` | Vercel *(Browser-exposed, optional)* | `https://signal-clone-production-1cd3475a.up.railway.app` | Direct HTTPS backend origin for 10 MB ticketed attachment uploads/downloads (automatically derived from `NEXT_PUBLIC_BACKEND_WS_URL` if unset) | No | Yes |
+| `NEXT_PUBLIC_BACKEND_API_URL` | Vercel *(Browser-exposed, optional)* | `https://signal-clone-production-1cd3475a.up.railway.app` | Direct HTTPS backend origin for ticketed 10 MB attachment and 5 MB avatar uploads (derived from `NEXT_PUBLIC_BACKEND_WS_URL` if unset) | No | Yes |
 
 Never expose `JWT_SECRET_KEY`, `CSRF_SECRET_KEY`, or `BACKEND_API_URL` via `NEXT_PUBLIC_*` variables.
 

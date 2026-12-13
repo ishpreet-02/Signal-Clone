@@ -1065,6 +1065,70 @@ unread, and reconnect scenarios to check regressions.
 - **Frontend verification:** `node --test tests/*.test.mjs` (**21 passed, 0 failed**), `npm run lint` (0 warnings/errors), `npx tsc --noEmit`, and `npm run build` (`10/10` pages) all passed.
 - **Awaiting user execution:** Full backend `pytest -q` run, pushing commits to GitHub, adding `UPLOAD_DIR=/data/uploads` (and optional `MAX_ATTACHMENT_BYTES=10485760`) on Railway, and live browser verification of Phase 10A–10E.
 
+## Custom Profile Picture Upload & Read All Enhancements
+
+**Status: Verified locally; user confirmed manual local browser testing of both Custom Profile Picture Upload and Read All plus full backend verification (`134 passed in 76.71s`, Ruff, `alembic check`), and subsequent retired-avatar catalog cleanup passed all frontend checks (`24/24` tests, `eslint`, `tsc --noEmit`, `next build`), Ruff (`69` files), `alembic check`, and `29/29` targeted backend user/avatar/seed tests.**
+
+### Implemented work
+
+1. **Custom profile picture upload (no schema migration required):**
+   - **Backend config & dependency:** Added `pillow==13.0.0` to `backend/requirements.txt` (needed for full image decoding, decompression-bomb pixel enforcement, EXIF orientation transpose, metadata stripping, and `<= 512×512` WebP conversion) and `AVATAR_UPLOAD_DIR` (`backend/uploads/avatars` locally, `/data/avatars` in Railway) + `MAX_AVATAR_BYTES=5242880` (`5 MB`) in `backend/app/core/config.py` and `backend/.env.example`. Ignored `backend/avatars/` alongside `backend/uploads/` in `.gitignore`.
+   - **Endpoints & cleanup (`backend/app/features/users/{avatars,schemas,service,router}.py`, `backend/app/main.py`):** Added CSRF/Origin-protected `POST /api/v1/users/me/avatar/ticket` (`60s` single-use ticket), direct-to-backend `POST /api/v1/users/me/avatar` (`X-Upload-Ticket` + `require_trusted_origin`, storing opaque `32`-hex `.webp` files and versioned URLs `/api/v1/users/avatars/{hex}` in existing `users.avatar_url`), and authenticated `GET /api/v1/users/avatars/{avatar_id}` (verifies active DB owner row, returns `image/webp` with `X-Content-Type-Options: nosniff` and `private, max-age=31536000, immutable`). Updated `PATCH /api/v1/users/me` and `DELETE /api/v1/users/me` to clean up replaced/removed/deleted custom avatar files post-commit, reject spoofed/foreign custom avatar URLs, and broadcast `conversation.updated` to active peers/sessions.
+   - **Frontend (`route.ts`, `avatar-image.tsx`, `avatars.ts`, `avatar-upload.ts`, `avatar-upload-controls.tsx`, `setup-profile/profile-form.tsx`, `setup-profile.css`, `chats/settings-panel.tsx`, `chats.css`):** Allowlisted `POST users/me/avatar/ticket` and `GET users/avatars/{32hex}` in the Next.js proxy; added client-side validation + immediate square/circular crop preview + Replace/Cancel/Remove controls in both `/setup-profile` and `Settings > Profile` in light and dark modes; preserved existing predefined choices and `AvatarImage` initials fallback.
+   - **Predefined avatar catalog cleanup (post commit `74140a55`):** Removed intentionally deleted portraits (`avatar-14.webp`, `15`, `16`, `22`, `24`) from selectable `USER_AVATARS` (`frontend/src/app/avatars.ts`), `PORTRAIT_AVATAR_PATHS` (`backend/app/features/users/schemas.py`), `ATTRIBUTION.md`, and test expectations (`frontend/tests/avatars.test.mjs`, `backend/tests/test_users.py`), while adding `RETIRED_USER_AVATAR_FALLBACKS` in `resolveUserAvatarUrl` so existing accounts with retired IDs render active fallback portraits without DB changes.
+2. **Read All conversations (`POST /api/v1/conversations/read-all`, no schema migration required):**
+   - **Backend (`backend/app/features/conversations/{schemas,service,router}.py`):** Implemented atomic bulk `read_all_conversations` inside `BEGIN IMMEDIATE` marking all eligible unread `MessageReceipt` rows as read (`delivered_at` initialized if `None`, monotonic `read_at`) across direct and group chats while excluding incoming pending message requests, blocked chats, pre-`joined_at` group history, and cleared-through messages; emits post-commit `receipt.updated` WebSocket broadcasts only for changed receipts.
+   - **Frontend (`route.ts`, `chat-store-provider.tsx`, `conversation-sidebar.tsx`, `chats.css`):** Allowlisted `POST conversations/read-all`, added in-flight guarded `markAllConversationsRead` + background refresh reconciliation, inserted `Read All` as item 3 in `.sidebar-dropdown` (disabled when no eligible unread messages exist), updated `ArrowDown`/`ArrowUp` focus skipping for disabled items, and added dismissible `.sidebar-status-banner` feedback (`"All chats marked as read."` or pending-request qualification).
+
+### Verification results
+
+- **User-verified full backend suite & manual browser checks:**
+  - Full `pytest` suite: **134 passed in 76.71s**.
+  - Ruff lint (`All checks passed!`), Ruff formatting (`69 files already formatted`), and `alembic check` (`No new upgrade operations detected.`) passed.
+  - Manual local browser testing: both **Custom Profile Picture Upload** and **Read All** confirmed working properly.
+- **Post-avatar-catalog-cleanup checks (agent-verified):**
+  - **Backend Ruff & Alembic:** `.venv\Scripts\python.exe -m ruff check .` (`All checks passed!`), `ruff format --check .` (`69 files already formatted`), `alembic check` (`No new upgrade operations detected.`).
+  - **Backend targeted pytest:** **29 passed in 54.69s** (`tests/test_users.py` `18/18`, `tests/test_custom_avatars.py` `3/3`, `tests/test_seed.py` `8/8`).
+  - **Frontend checks:** `node --test tests/*.test.mjs` (**24 passed, 0 failed**: `api-proxy.test.mjs` `20/20`, `avatars.test.mjs` `2/2`, `composer-helpers.test.mjs` `2/2`), `npm run lint` (`0` errors), `npx tsc --noEmit` (`0` errors), and `npm run build` (`10/10` pages).
+- **Remaining deployment steps:** Set `AVATAR_UPLOAD_DIR=/data/avatars` (and optional `MAX_AVATAR_BYTES=5242880`) on Railway, commit and push changes to GitHub, and verify hosted deployment.
+
+---
+
+## Custom Group Picture Upload (2026-12-17)
+
+**Status: Implemented and verified via targeted backend pytest (14/14), Ruff (71 files), Alembic check, and full frontend lint/tsc/build/unit checks (25/25); full backend `pytest` suite and manual browser verification awaiting user execution.**
+
+### Implemented work
+
+1. **Backend storage, tickets, and staged upload cleanup (`backend/app/features/conversations/avatars.py`):**
+   - Added `GroupAvatarTicketStore` supporting purpose-scoped single-use `60s` tickets (`group_create` and `group_update`) bound to `(user_id, session_id)` (and `conversation_id` for existing group updates), plus `120s` single-claim `staged_uploads` for new group creation with automatic sweep of expired `.webp` files and `revoke_staged_for_user` cleanup when deleting an account.
+   - Reused `process_and_sanitize_avatar`, `resolve_avatar_storage_path`, `write_avatar_file`, and `remove_avatar_file` from `backend/app/features/users/avatars.py` (no duplicate Pillow processing or new dependencies), storing custom group WebP images in isolated `<AVATAR_UPLOAD_DIR>/groups/{32hex}.webp` (`/data/avatars/groups/` in Railway).
+2. **Backend schemas, services, endpoints, and middleware (`backend/app/features/conversations/{schemas,service,router}.py`, `backend/app/features/users/router.py`, `backend/app/main.py`):**
+   - Added `POST /api/v1/conversations/groups/avatar/ticket`, `POST /api/v1/conversations/groups/avatar` (staged upload during group creation with `staged_avatar_token` atomic claim on `POST /api/v1/conversations/groups` and immediate file cleanup if creation fails), `POST /api/v1/conversations/{conversation_id}/avatar/ticket`, `POST /api/v1/conversations/{conversation_id}/avatar` (admin-only replacement with prior custom file cleanup and post-commit `conversation.updated` WebSocket broadcast), and authenticated `GET /api/v1/conversations/avatars/{avatar_id}` (active group members only; `404` for non-members/removed members; `private, max-age=31536000, immutable` with `X-Content-Type-Options: nosniff`).
+   - Updated `PATCH /api/v1/conversations/{conversation_id}` (`GroupNameUpdate.valid_avatar`) to preserve current custom group URLs, allow switching to predefined group icons (`avatar-01.svg`–`avatar-08.svg`) or `group-default.svg` while removing unreferenced custom files, and reject spoofed/foreign custom URLs. Active custom group pictures remain intact if the uploader leaves or deletes their account.
+3. **Frontend proxy, upload helper, and UI (`frontend/src/app/api/v1/[...path]/route.ts`, `avatars.ts`, `avatar-upload.ts`, `chats/conversation-sidebar.tsx`, `chats/conversation-dialogs.tsx`, `chats/chats.css`):**
+   - Allowlisted `POST conversations/groups/avatar/ticket`, `POST conversations/{id}/avatar/ticket`, and `GET conversations/avatars/{32hex}` (with immutable cache header preservation) in the same-origin Next.js REST proxy.
+   - Extracted shared `postTicketedBinaryUpload` in `avatar-upload.ts` and added `uploadStagedGroupAvatarFile` and `uploadExistingGroupAvatarFile`.
+   - Integrated `AvatarUploadControls` (camera `Upload photo` button, instant local square/circular crop preview, `Replace photo`, `Cancel`, and `Restore default`) into both the **New group** creation step (`conversation-sidebar.tsx`) and **Group info / settings** (`conversation-dialogs.tsx`) with duplicate-submit guards, light/dark styling, and cancel restoration while preserving all predefined group avatars.
+4. **Tests & documentation:**
+   - Added `backend/tests/test_group_avatars.py` (3 end-to-end regression tests covering staged creation/failure cleanup/replay/foreign-claim isolation, admin-only upload/replacement/predefined switch/restore-default/account-deletion preservation/WebSocket sync, and expired staged upload cleanup).
+   - Extended `frontend/tests/api-proxy.test.mjs` with group avatar proxy allowlist checks and verified `README.md` + `docs/PROGRESS.md`.
+
+### Verification results
+
+- **Backend Ruff & Alembic (agent-verified):**
+  - `.venv\Scripts\python.exe -m ruff check .`: `All checks passed!`
+  - `.venv\Scripts\python.exe -m ruff format --check .`: `71 files already formatted`
+  - `.venv\Scripts\python.exe -m alembic check`: `No new upgrade operations detected.`
+- **Targeted backend pytest (agent-verified):**
+  - `.venv\Scripts\python.exe -m pytest -vv tests/test_group_avatars.py tests/test_conversations.py tests/test_custom_avatars.py tests/test_account_deletion.py`: **14 passed in 8.57s** (`test_group_avatars.py` `3/3`, `test_conversations.py` `5/5`, `test_custom_avatars.py` `3/3`, `test_account_deletion.py` `3/3`).
+- **Frontend checks (agent-verified):**
+  - `node --test tests/*.test.mjs`: **25 passed, 0 failed** (`api-proxy.test.mjs` `21/21`, `avatars.test.mjs` `2/2`, `composer-helpers.test.mjs` `2/2`).
+  - `npm run lint`: passed (`0` errors).
+  - `npx tsc --noEmit`: passed (`0` errors).
+  - `npm run build`: passed (`10/10` pages).
+- **Pending user execution:** Full backend `pytest` suite (`backend\.venv\Scripts\python.exe -m pytest -q`) and manual local/hosted browser testing of creating a group with a custom photo, replacing/restoring group avatars, non-admin restrictions, and member-vs-non-member visibility.
+
 ## Roadmap
 
 1. Phase 0 — Project/database foundation
