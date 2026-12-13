@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import { getBackendHttpOrigin } from "./backend-origin";
 import ChatFrame from "./chat-frame";
 import {
   mergeMessages,
@@ -774,6 +775,100 @@ export default function ConversationRoute() {
     ],
   );
 
+  const sendAttachment = useCallback(
+    async (
+      file: File,
+      caption: string,
+      clientMessageId: string,
+    ): Promise<boolean | string> => {
+      const id = activeConversationId;
+      if (!user || !id) return false;
+      if (sendRequests.current.has(clientMessageId)) return false;
+      const backendOrigin = getBackendHttpOrigin();
+      if (!backendOrigin) {
+        return "Attachment uploads are unavailable in this environment.";
+      }
+      sendRequests.current.add(clientMessageId);
+      if (realtimeAllowed) sendRealtime("typing.stop", Number(id));
+
+      try {
+        const csrf = await getCsrfToken();
+        const ticketResponse = await fetch(`/api/v1/conversations/${id}/attachments/ticket`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({
+            filename: file.name,
+            content_type: file.type || "application/octet-stream",
+            size_bytes: file.size,
+            client_message_id: clientMessageId,
+            content: caption.trim(),
+          }),
+        });
+        if (ticketResponse.status === 401) {
+          void refreshSession();
+          return "Your session expired. Sign in again before uploading.";
+        }
+        if (!ticketResponse.ok) {
+          const body = (await ticketResponse.json().catch(() => null)) as { detail?: string } | null;
+          if (ticketResponse.status === 403) {
+            void loadConversation(id, () => activeConversationIdRef.current === id);
+          }
+          return body?.detail || "Unable to upload this attachment.";
+        }
+        const ticketData = (await ticketResponse.json()) as { upload_ticket?: string };
+        if (!ticketData.upload_ticket) {
+          return "Unable to verify attachment upload.";
+        }
+
+        const uploadResponse = await fetch(`${backendOrigin}/api/v1/conversations/${id}/attachments`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Upload-Ticket": ticketData.upload_ticket,
+          },
+          body: file,
+        });
+        if (uploadResponse.status === 401) {
+          return "Upload authorization expired. Try sending again.";
+        }
+        if (!uploadResponse.ok) {
+          const body = (await uploadResponse.json().catch(() => null)) as { detail?: string } | null;
+          return body?.detail || "Attachment upload failed. Try again.";
+        }
+        const saved = (await uploadResponse.json()) as MessageApiItem;
+        if (activeUserIdRef.current === user.id) {
+          upsertConversationMessages(id, (previous) => ({
+            messages: mergeMessages(previous?.messages ?? [], [toChatMessage(saved, user.id)]),
+            messagesLoaded: true,
+            messagesError: "",
+            hasMoreOlder: previous?.hasMoreOlder ?? false,
+            olderCursor: previous?.olderCursor ?? null,
+          }));
+        }
+        emitSidebarRefresh();
+        void loadConversation(
+          id,
+          () => activeConversationIdRef.current === id && activeUserIdRef.current === user.id,
+        );
+        return true;
+      } catch {
+        return "Attachment upload failed. Check your connection and try again.";
+      } finally {
+        sendRequests.current.delete(clientMessageId);
+      }
+    },
+    [
+      activeConversationId,
+      getCsrfToken,
+      loadConversation,
+      realtimeAllowed,
+      refreshSession,
+      sendRealtime,
+      upsertConversationMessages,
+      user,
+    ],
+  );
+
   const performRequestAction = useCallback(
     async (action: "accept" | "block") => {
       const id = activeConversationId;
@@ -928,6 +1023,12 @@ export default function ConversationRoute() {
   }
 
   const conversation = cachedEntry?.data;
+  const peerDeleted =
+    !activeFixture &&
+    conversation?.type === "direct" &&
+    conversation.participants.some(
+      (participant) => participant.id !== user.id && Boolean(participant.is_deleted),
+    );
   const currentConversation = activeFixture
     ? activeFixture.conversation
     : {
@@ -938,17 +1039,20 @@ export default function ConversationRoute() {
         updatedAt: conversation!.updated_at,
         statusText:
           conversation!.type === "direct"
-            ? presenceLabel(peerOnline, peerLastSeenAt, presenceNow)
+            ? peerDeleted
+              ? "Deleted account"
+              : presenceLabel(peerOnline, peerLastSeenAt, presenceNow)
             : `${conversation!.member_count} members`,
         phoneNumber:
           conversation!.type === "direct"
-            ? conversation!.participants.find((participant) => participant.id !== user.id)?.phone_number
+            ? conversation!.participants.find((participant) => participant.id !== user.id)?.phone_number || undefined
             : undefined,
         members: conversation!.participants.map((participant) => ({
           id: participant.id,
           name: participant.display_name || participant.phone_number,
           avatarUrl: participant.avatar_url,
           role: participant.role,
+          isDeleted: Boolean(participant.is_deleted),
         })),
         currentUserRole: conversation!.current_user_role,
         messageRequestStatus: conversation!.message_request_status,
@@ -1124,14 +1228,17 @@ export default function ConversationRoute() {
             )}
             {requestError && <p className="message-request-error" role="alert">{requestError}</p>}
           </div>
+        ) : peerDeleted ? (
+          <div className="message-request-blocked" role="status">
+            <span>This account has been deleted. Existing messages remain visible.</span>
+          </div>
         ) : incomingRequest ? null : (
           <MessageComposer
             key={currentConversation.id}
             disabled={activeFixture ? false : !messagesReady || blockedRequest}
             onSend={activeFixture ? async () => false : sendMessage}
+            onSendAttachment={activeFixture ? undefined : sendAttachment}
             onTyping={!activeFixture && realtimeAllowed ? handleTyping : undefined}
-            onEmoji={() => setComingSoon("Emoji picker")}
-            onAttachment={() => setComingSoon("Attachments")}
           />
         )}
       </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import AttachmentView from "./attachment-view";
 import type { ConversationMessage, MessageDeliveryStatus } from "./conversation-types";
 
 function DeliveryMark({ status }: { status: MessageDeliveryStatus }) {
@@ -25,15 +26,23 @@ export default function MessageBubble({ message, outgoing, groupMessage = false 
   outgoing: boolean;
   groupMessage?: boolean;
 }) {
+  const summary = message.text.trim()
+    ? message.text
+    : message.attachment
+      ? `Attachment: ${message.attachment.originalFilename}`
+      : "";
   return (
-    <article data-message-id={message.id} className={`message-row${outgoing ? " is-outgoing" : " is-incoming"}`} aria-label={`${outgoing ? "You" : message.senderName ?? "Incoming message"}: ${message.text}`}>
+    <article data-message-id={message.id} className={`message-row${outgoing ? " is-outgoing" : " is-incoming"}`} aria-label={`${outgoing ? "You" : message.senderName ?? "Incoming message"}: ${summary}`}>
       {!outgoing && groupMessage && <span className="message-sender-avatar" aria-hidden="true">
         {message.senderAvatarUrl ? <Image src={message.senderAvatarUrl} alt="" width={28} height={28} /> : <span>{(message.senderName ?? "?").slice(0, 1).toUpperCase()}</span>}
       </span>}
       <div className="message-column">
         {!outgoing && groupMessage && message.senderName && <span className="message-sender-name">{message.senderName}</span>}
-        <div className={`message-bubble${outgoing ? " message-bubble-outgoing" : " message-bubble-incoming"}`}>
-          <p>{message.text}</p>
+        <div className={`message-bubble${outgoing ? " message-bubble-outgoing" : " message-bubble-incoming"}${message.attachment ? " has-attachment" : ""}`}>
+          {message.attachment && (
+            <AttachmentView attachment={message.attachment} outgoing={outgoing} />
+          )}
+          {message.text.trim().length > 0 && <p>{message.text}</p>}
           <span className="message-meta">
             <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
             {outgoing && message.status && <span aria-label={message.status} title={message.status}><DeliveryMark status={message.status} /></span>}

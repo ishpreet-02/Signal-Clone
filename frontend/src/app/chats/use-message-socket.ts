@@ -15,6 +15,13 @@ export type RealtimeEvent = {
     sender_name: string;
     sender_avatar_url: string | null;
     status?: "sent" | "delivered" | "read";
+    attachment?: {
+      id: number;
+      original_filename: string;
+      content_type: string;
+      size_bytes: number;
+      is_image: boolean;
+    } | null;
   };
 } | {
   type: "conversation.updated";
@@ -67,6 +74,13 @@ type MessageCreatedShape = {
     sender_name: string;
     sender_avatar_url: string | null;
     status?: "sent" | "delivered" | "read";
+    attachment?: {
+      id: number;
+      original_filename: string;
+      content_type: string;
+      size_bytes: number;
+      is_image: boolean;
+    } | null;
   };
 };
 
@@ -115,6 +129,18 @@ function parseEvent(value: unknown): RealtimeEvent | null {
       (typeof message.sender_avatar_url !== "string" && message.sender_avatar_url !== null)) return null;
   if ("status" in message && message.status !== "sent" &&
       message.status !== "delivered" && message.status !== "read") return null;
+  if ("attachment" in message && message.attachment !== null && message.attachment !== undefined) {
+    const att = message.attachment as Partial<NonNullable<MessageCreatedShape["data"]["attachment"]>>;
+    if (
+      typeof att.id !== "number" ||
+      typeof att.original_filename !== "string" ||
+      typeof att.content_type !== "string" ||
+      typeof att.size_bytes !== "number" ||
+      typeof att.is_image !== "boolean"
+    ) {
+      return null;
+    }
+  }
   return { type: "message.created", data: message as MessageCreatedEvent["data"] };
 }
 

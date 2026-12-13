@@ -27,6 +27,7 @@ export type ConversationApiItem = {
     phone_number: string;
     avatar_url: string | null;
     role: "admin" | "member";
+    is_deleted?: boolean;
   }>;
   latest_message: string | null;
   latest_message_sender_id: number | null;
@@ -42,6 +43,14 @@ export type ConversationApiItem = {
   updated_at: string;
 };
 
+export type AttachmentApiItem = {
+  id: number;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  is_image: boolean;
+};
+
 export type MessageApiItem = {
   id: number;
   conversation_id: number;
@@ -52,6 +61,7 @@ export type MessageApiItem = {
   sender_name: string;
   sender_avatar_url: string | null;
   status?: "sent" | "delivered" | "read";
+  attachment?: AttachmentApiItem | null;
 };
 
 export type MessagePageApiItem = {
@@ -98,6 +108,15 @@ export function toChatMessage(
     createdAt: message.created_at,
     status: message.sender_id === currentUserId ? (message.status ?? "sent") : undefined,
     clientMessageId: message.client_message_id,
+    attachment: message.attachment
+      ? {
+          id: message.attachment.id,
+          originalFilename: message.attachment.original_filename,
+          contentType: message.attachment.content_type,
+          sizeBytes: message.attachment.size_bytes,
+          isImage: message.attachment.is_image,
+        }
+      : null,
   };
 }
 
@@ -627,11 +646,21 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       });
     };
 
+    const onAccountDeleted = () => {
+      cacheMirrorRef.current = {};
+      clearedWatermarkRef.current = {};
+      prefetchInFlightRef.current.clear();
+      hasLoadedListRef.current = false;
+      setCachedConversations({});
+      setConversations([]);
+    };
+
     window.addEventListener("signal:conversations-refresh", onRefresh);
     window.addEventListener("signal:profile-updated", onRefresh);
     window.addEventListener("signal:message-created", onMessageCreated);
     window.addEventListener("signal:receipt-updated", onReceiptUpdated);
     window.addEventListener("signal:conversation-updated", onConversationUpdated);
+    window.addEventListener("signal:account-deleted", onAccountDeleted);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("signal:conversations-refresh", onRefresh);
@@ -639,6 +668,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("signal:message-created", onMessageCreated);
       window.removeEventListener("signal:receipt-updated", onReceiptUpdated);
       window.removeEventListener("signal:conversation-updated", onConversationUpdated);
+      window.removeEventListener("signal:account-deleted", onAccountDeleted);
     };
   }, [commitCache, refreshConversations, status, user]);
 
