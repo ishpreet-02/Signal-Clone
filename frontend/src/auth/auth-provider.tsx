@@ -160,7 +160,7 @@ function AuthRedirector() {
     if (status !== "authenticated" || !user) return;
     if (pathname === "/setup-profile" && user.profile_complete) {
       router.replace("/chats");
-    } else if (pathname.startsWith("/chats") && !user.profile_complete) {
+    } else if ((pathname.startsWith("/chats") || pathname.startsWith("/settings")) && !user.profile_complete) {
       router.replace("/setup-profile");
     } else if ((pathname === "/login" || pathname === "/verify") && user.profile_complete) {
       router.replace("/chats");
