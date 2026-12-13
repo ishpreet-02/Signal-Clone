@@ -164,16 +164,23 @@ test("message request actions allow only accept and block POST paths", async () 
   const blocked = await POST(request("conversations/12/request/block", "POST", {
     headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" },
   }), context("conversations", "12", "request", "block"));
+  const unblocked = await POST(request("conversations/12/unblock", "POST", {
+    headers: { Origin: "http://frontend.test", "X-CSRF-Token": "token" },
+  }), context("conversations", "12", "unblock"));
   assert.equal(accepted.status, 200);
   assert.equal(blocked.status, 200);
+  assert.equal(unblocked.status, 200);
   assert.deepEqual(seen, [
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/request/accept", method: "POST" },
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/request/block", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/unblock", method: "POST" },
   ]);
   const invalidAction = await POST(request("untrusted", "POST"), context("conversations", "12", "request", "report"));
   const wrongMethod = await GET(request("untrusted"), context("conversations", "12", "request", "accept"));
+  const wrongUnblockMethod = await GET(request("untrusted"), context("conversations", "12", "unblock"));
   assert.equal(invalidAction.status, 404);
   assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongUnblockMethod.status, 405);
 });
 
 test("group creation and administration proxy only approved methods", async () => {
