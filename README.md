@@ -52,6 +52,7 @@ All frontend and backend application code was implemented independently for this
   - Exact international phone number search (`GET /api/v1/users/search`), directional saved contacts (`contacts`), and sidebar conversation filtering.
   - Canonical `min:max` direct conversation creation/reuse (`POST /api/v1/conversations/direct`).
   - Incoming message requests (`pending` / `accepted` / `blocked`) with `Accept`, `Block`, and blocker-only `Unblock` workflows (restoring prior `accepted` vs `pending` state cleanly), request cards (`Name not verified` badge), and read-receipt suppression until acceptance.
+  - Persistent per-user `Clear conversation` (`POST /api/v1/conversations/{id}/clear`) backed by `conversation_members.cleared_through_message_id`, hiding prior history/previews/unread counts only for the clearing member without deleting shared messages or altering other participants' histories or receipts.
 - **Real-Time Messaging, Receipts, Presence & Unread State:**
   - Durable message persistence via REST (`POST /api/v1/conversations/{id}/messages`) with client-generated UUIDv4 `client_message_id` idempotency.
   - Post-commit WebSocket broadcasting (`message.created`, `conversation.updated`, `receipt.updated`, `typing.updated`, `presence.updated`).
@@ -126,7 +127,7 @@ flowchart LR
 Signal-Clone/
 ├── backend/
 │   ├── alembic/
-│   │   ├── versions/                  # Revisions 0001 through 0004
+│   │   ├── versions/                  # Revisions 0001 through 0005
 │   │   └── env.py                     # Async Alembic runner with SQLite FK safety checks
 │   ├── app/
 │   │   ├── core/                      # Settings (config.py), JWT/HMAC security, UTC helpers
@@ -308,7 +309,7 @@ Running `python -m app.seed` inserts **8 demo users** (no active sessions or OTP
 
 ## 9. Database Schema & ER Diagram
 
-All 8 tables are managed through Alembic (`0001_core_schema` -> `0002_message_request_state` -> `0003_message_request_accepted_at` -> `0004_group_avatar`) and enforced with SQLite `PRAGMA foreign_keys = ON`.
+All 8 tables are managed through Alembic (`0001_core_schema` -> `0002_message_request_state` -> `0003_message_request_accepted_at` -> `0004_group_avatar` -> `0005_conversation_clear_watermark`) and enforced with SQLite `PRAGMA foreign_keys = ON`.
 
 ```mermaid
 erDiagram
@@ -378,6 +379,7 @@ erDiagram
         INTEGER conversation_id FK "NOT NULL, CASCADE, UQ(conv,user)"
         INTEGER user_id FK "NOT NULL, CASCADE, IX(user,conv)"
         VARCHAR_10 role "CHECK('admin'|'member')"
+        INTEGER cleared_through_message_id "NULLABLE (0005)"
         DATETIME joined_at "NOT NULL"
         DATETIME left_at "NULLABLE"
     }
@@ -412,6 +414,7 @@ erDiagram
 - **Idempotent Message Sending:** `UNIQUE (sender_id, client_message_id)` allows safe retries on flaky networks without duplicating messages.
 - **Message-Request State (`0002`–`0003`):** First direct contact checks whether the recipient already saved the sender (`accepted` vs `pending`), records `message_requester_id`, `message_request_blocked_by_id`, and `message_request_accepted_at`, and restricts replies/read receipts while `pending` or `blocked`.
 - **Group History Visibility:** Group message queries filter `Message.created_at >= ConversationMember.joined_at`, ensuring added or re-added members do not retroactively read prior group messages or trigger historical unread counts.
+- **Per-User Clear Watermark (`0005`):** `conversation_members.cleared_through_message_id` stores an atomic integer message-ID boundary per participant so clearing a direct or group chat hides older messages, previews, and unread counts only for that member while preserving shared messages, contacts, and new post-clear activity.
 
 ---
 
@@ -434,6 +437,7 @@ All REST API endpoints are served by FastAPI under `/api/v1` (except `/health`) 
 | **Contacts** | `POST /api/v1/contacts` | Save another registered user to contacts | Auth cookie + Origin + `X-CSRF-Token` |
 | **Conversations** | `GET /api/v1/conversations` | List active conversations ordered by latest activity | Auth cookie |
 | **Conversations** | `GET /api/v1/conversations/{conversation_id}` | Fetch single active conversation metadata | Auth cookie + active membership |
+| **Conversations** | `POST /api/v1/conversations/{conversation_id}/clear` | Set per-member `cleared_through_message_id` watermark | Auth cookie + Origin + `X-CSRF-Token` + active membership |
 | **Conversations** | `POST /api/v1/conversations/direct` | Create or retrieve canonical direct conversation | Auth cookie + Origin + `X-CSRF-Token` |
 | **Requests** | `POST /api/v1/conversations/{conversation_id}/request/{action}` | `accept` incoming pending request or `block` request/chat | Auth cookie + Origin + `X-CSRF-Token` + recipient/member rules |
 | **Requests** | `POST /api/v1/conversations/{conversation_id}/unblock` | Unblock blocked direct chat (restores `accepted` vs `pending` state) | Auth cookie + Origin + `X-CSRF-Token` + blocker-only (`blocked_by_id`) |
@@ -520,11 +524,11 @@ node --test tests/*.test.mjs
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| **Full backend pytest suite** | **117 passed, 0 failed** (`34.75s`) | Includes 23 messaging/WebSocket tests (both unblock tests), 7 seed tests, 2 deployment config tests, 5 migration tests (plus 1 Pydantic `UnsupportedFieldAttributeWarning` on `X-CSRF-Token` alias metadata); baseline prior to Phase 9 was 106 passed |
-| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (60 Python files) |
-| **Alembic upgrade & schema check** | **Passed** (`0004_group_avatar`) | `alembic check`: `No new upgrade operations detected.` |
+| **Full backend pytest suite** | **117 passed baseline** *(re-run pending after `0005` clear tests)* | Baseline `117 passed, 0 failed` (`34.75s`) prior to adding `0005_conversation_clear_watermark`, `test_upgrade_from_0004_to_0005_preserves_existing_data`, and 2 clear-conversation regression tests in `tests/test_messages.py` |
+| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (61 Python files) |
+| **Alembic upgrade & schema check** | **Passed at `0004_group_avatar` baseline** *(pending `0005` verification)* | `alembic upgrade head` & `alembic check` awaiting user execution for `0005_conversation_clear_watermark` |
 | **Frontend Checks** | **Passed** | `npm run lint`, `npx tsc --noEmit`, `npm run build` (`10/10` pages), and `17/17` proxy tests in `tests/api-proxy.test.mjs` |
-| **Manual Multi-Browser Acceptance & Cloud Deployment** | **Pending user verification** | Live browser acceptance testing and Railway/Vercel hosting rollout awaiting execution |
+| **Manual Multi-Browser & Hosted Acceptance** | **Awaiting verification** | Live browser acceptance testing of dropdown UI and persistent per-user clear conversation |
 
 ---
 
