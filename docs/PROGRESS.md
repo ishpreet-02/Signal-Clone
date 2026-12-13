@@ -84,7 +84,7 @@ Phase 1B results observed in this environment:
 
 ## Latest implementation status
 
-**Phase 7 + Post-Phase 7 backend stabilization: backend suite (106 passed) and Alembic migrations (`0004_group_avatar`) verified; live multi-browser verification awaiting manual run; next proposed phase: Phase 8.**
+**Phase 8A–8F implemented; frontend lint, TypeScript, production build, and 17 proxy tests passed; manual multi-browser verification pending; next proposed phase: Phase 9.**
 
 ### Instant-navigation correction
 
@@ -853,7 +853,61 @@ unread, and reconnect scenarios to check regressions.
   - `python -m pip check` (not reported in latest run; pending).
   - Manual live browser and multi-account acceptance testing for Phases 4–7 (awaiting user verification).
   - Uncommitted Phase 5, Phase 6, Phase 7, and stabilization changes remain unstaged in the working tree; no Git staging/commits performed.
-- **Next proposed phase:** Phase 8 — UI completion, `/settings`, and mandatory Coming Soon placeholders (after any desired manual browser verification).
+- **Next proposed phase:** Phase 8 — UI completion, `/settings`, and mandatory Coming Soon placeholders (completed below).
+
+## Phase 8 — Settings, Account Management, Placeholders, and Essential UI Corrections
+
+**Status: Phase 8A–8F implemented; frontend checks (`npm run lint`, `npx tsc --noEmit`, `npm run build`, 17 proxy tests) passed; manual browser acceptance testing pending; no backend or database schema changes made.**
+
+### Checkpoint status
+
+- **Phase 8A — Settings interface (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Connected Settings rail navigation (`Settings` button, `Linked devices` rail button, rail hamburger menu, account popover shortcuts, and sidebar `More chat options` menu) to `SettingsModal` in `frontend/src/app/chats/chat-frame.tsx` (preserving active conversations on `/chats/[id]`), plus added protected route `frontend/src/app/settings/page.tsx` with `sessionStorage` return path tracking (`signal:last-chat-path`) so `/settings` returns to the last active conversation.
+  - Built Signal Desktop–inspired light-mode `SettingsPanel` (`frontend/src/app/chats/settings-panel.tsx`) with `Profile`, `Account`, `Privacy`, `Notifications`, `Appearance`, `Linked Devices`, and `About` categories, selected-tab highlight, Escape/outside-click handling, independent scroll region (`.settings-detail-scroll`), and responsive mobile detail/back navigation.
+- **Phase 8B — Profile and account management (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Connected `ProfileSection` to authenticated `useAuth()` user state (`display_name`, `phone_number`, `avatar_url`) and existing `PATCH /api/v1/users/me` with `getCsrfToken()`, trimmed `1–100` character validation, avatar selector (`/avatars/avatar-01.svg` through `/avatars/avatar-08.svg`), duplicate-submit guard (`pending` ref + `saving` state), cancel reset, shared session refresh (`refreshSession()`), and `signal:profile-updated` / `signal:conversations-refresh` synchronization events.
+  - Connected `AccountSection` and the rail account popover to confirmed session revocation via `ConfirmationDialog` + `logout()`, displaying the registered phone number alongside clearly marked unsupported placeholders (`Change phone number`, `Delete account`).
+- **Phase 8C — Privacy, notifications, and appearance (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Implemented `PrivacySection` querying authoritative `GET /api/v1/conversations` to list conversations blocked by the user (`message_request_blocked_by_me === true`) without fake unblocking, plus presentation-only rows for Read receipts and Typing indicators clearly labeled as preview-only without claiming live runtime changes.
+  - Implemented `NotificationsSection` (presentation-only toggles without calling `Notification.requestPermission()`) and `AppearanceSection` (active light mode, plus `Coming Soon` theme/wallpaper rows without functional dark mode).
+- **Phase 8D — Required placeholder features (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Created `PlaceholderFeatureDialog` in `frontend/src/app/chats/placeholder-panels.tsx` for `Calls` and `Stories` navigation rail actions without fake call history, fake story records, WebRTC, or media device access; preserved existing direct/group header call icons and `ComingSoonDialog`.
+  - Connected `LinkedDevicesSection` in `SettingsPanel` and the rail `Linked devices` button to a clean unavailable/placeholder state without fake device lists or nonfunctional QR codes.
+- **Phase 8E — Mock encryption and identity presentation (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Preserved `message-request-profile` card and `Name not verified` badge in `frontend/src/app/chats/conversation-route.tsx`.
+  - Added accurate simulated encryption / safety-number disclosures (explicitly noting end-to-end encryption is not implemented and no cryptographic keys/safety numbers are fabricated) in `PrivacySection`, `AboutSection`, and direct `ConversationInfoPanel` (`frontend/src/app/chats/conversation-dialogs.tsx`).
+- **Phase 8F — Essential UI and functionality corrections (implemented; frontend build/lint verified; manual browser verification pending):**
+  - Enabled previously dead/disabled controls: rail hamburger menu (`Open menu` popover), account popover (`Edit profile`, `Account settings`, confirmed `Sign out`), `Calls` / `Linked devices` / `Stories` / `Settings` rail buttons, and sidebar `More chat options` (`•••`) menu (`New message`, `Unread chats`, `Refresh chats`, `Settings`).
+  - Added `/settings` to incomplete-profile route protection in `frontend/src/auth/auth-provider.tsx`.
+  - Synced active conversation participant display on `signal:profile-updated` in `frontend/src/app/chats/conversation-route.tsx`.
+  - Fixed `.compose-group-button` cursor/color in `frontend/src/app/chats/chats.css` (active `#315dde` + `pointer` vs disabled state) and added responsive layout/scroll styles for Settings and placeholder dialogs.
+
+### Files created and modified (Phase 8)
+
+- **Created:**
+  - `frontend/src/app/chats/settings-panel.tsx`
+  - `frontend/src/app/chats/placeholder-panels.tsx`
+  - `frontend/src/app/settings/page.tsx`
+- **Modified:**
+  - `frontend/src/auth/auth-provider.tsx`
+  - `frontend/src/app/chats/chat-frame.tsx`
+  - `frontend/src/app/chats/conversation-dialogs.tsx`
+  - `frontend/src/app/chats/conversation-sidebar.tsx`
+  - `frontend/src/app/chats/conversation-route.tsx`
+  - `frontend/src/app/chats/chats.css`
+- **Backend / Schema:** None modified (`alembic` schema and `backend/` untouched; existing 106-test backend baseline unchanged).
+
+### Verification results (Phase 8)
+
+- **Agent-verified frontend checks (after final edit):**
+  - `npm run lint` (`eslint`): passed (0 errors, 0 warnings).
+  - `npx tsc --noEmit`: passed (exit code 0).
+  - `npm run build` (`next build`, Next.js 16.5.1 Turbopack): passed; generated static/dynamic/partial-prerender routes including `/settings`, `/chats`, and `/chats/[id]` (`10/10` pages).
+  - `node --test tests/*.test.mjs`: passed (**17 passed, 0 failed**).
+- **Pending / user-side verification:**
+  - Full backend verification suite (unchanged baseline: 106 passed prior to Phase 8).
+  - Live browser & multi-account acceptance testing for Phase 8A–8F plus direct/group messaging regressions.
+- **Next proposed phase:** Phase 9 — Repeatable SQLite database seeding, final end-to-end verification, README/architecture documentation, and deployment.
 
 ## Roadmap
 
@@ -873,7 +927,8 @@ unread, and reconnect scenarios to check regressions.
 13. Phase 7 — Group messaging (backend tests and Alembic migration `0004_group_avatar` verified; multi-browser verification pending)
 14. Phase 8 — UI completion, settings, and mandatory Coming Soon placeholders
     for voice/video calls, stories, and linked devices; disclose simulated or
-    placeholder end-to-end encryption.
+    placeholder end-to-end encryption (implemented; frontend checks passed;
+    manual browser verification pending).
 15. Phase 9A — Mandatory repeatable, duplicate-safe seeding of the actual SQLite
     database with multiple users, contacts, direct/group conversations, and messages.
 16. Phase 9B — Mandatory final testing and a usable setup/deployed demo.
