@@ -195,6 +195,7 @@ test("group creation and administration proxy only approved methods", async () =
   responses.push(await POST(request("conversations/12/members", "POST", { body: "{}" }), context("conversations", "12", "members")));
   responses.push(await DELETE(request("conversations/12/members/3", "DELETE"), context("conversations", "12", "members", "3")));
   responses.push(await POST(request("conversations/12/leave", "POST", { body: "{}" }), context("conversations", "12", "leave")));
+  responses.push(await POST(request("conversations/12/clear", "POST", { body: "{}" }), context("conversations", "12", "clear")));
   responses.push(await PATCH(request("conversations/12", "PATCH", { body: "{}" }), context("conversations", "12")));
   assert.ok(responses.every((response) => response.status === 200));
   assert.deepEqual(seen, [
@@ -203,10 +204,13 @@ test("group creation and administration proxy only approved methods", async () =
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/members", method: "POST" },
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/members/3", method: "DELETE" },
     { url: "http://127.0.0.1:8000/api/v1/conversations/12/leave", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/clear", method: "POST" },
     { url: "http://127.0.0.1:8000/api/v1/conversations/12", method: "PATCH" },
   ]);
   const rejected = await POST(request("conversations/12/members/3", "POST"), context("conversations", "12", "members", "3"));
   assert.equal(rejected.status, 405);
+  const rejectedClear = await GET(request("conversations/12/clear"), context("conversations", "12", "clear"));
+  assert.equal(rejectedClear.status, 405);
 });
 
 for (const status of [401, 403, 422, 429]) {

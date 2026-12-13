@@ -71,6 +71,9 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const unblockPath = path.length === 3 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "unblock";
+  const clearPath = path.length === 3 && path[0] === "conversations" &&
+    /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
+    path[2] === "clear";
   const groupMembersPath = path.length === 3 && path[0] === "conversations" &&
     /^[1-9][0-9]*$/.test(path[1]) && Number.isSafeInteger(Number(path[1])) &&
     path[2] === "members";
@@ -84,7 +87,7 @@ async function proxy(request: Request, context: RouteParameters): Promise<Respon
   const allowedMethods = Object.hasOwn(allowedEndpoints, endpoint)
     ? allowedEndpoints[endpoint]
     : conversationIdPath ? ["GET", "PATCH"] : messagePath ? ["GET", "POST"]
-      : receiptPath || messageRequestPath || unblockPath ? ["POST"] : undefined;
+      : receiptPath || messageRequestPath || unblockPath || clearPath ? ["POST"] : undefined;
   const methods = allowedMethods ?? (groupMembersPath ? ["GET", "POST"] : groupMemberPath ? ["DELETE"] : groupLeavePath ? ["POST"] : undefined);
   if (!methods) return errorResponse(404, "Endpoint not found.");
   if (!methods.includes(request.method)) {
