@@ -2,6 +2,7 @@
 
 import { useAuth } from "@/auth/auth-provider";
 import ChatFrame from "@/app/chats/chat-frame";
+import { ChatStoreProvider } from "@/app/chats/chat-store-provider";
 import MessageRealtimeProvider from "@/app/chats/message-realtime-provider";
 
 function SettingsContent() {
@@ -32,7 +33,9 @@ function SettingsContent() {
 export default function SettingsPage() {
   return (
     <MessageRealtimeProvider>
-      <SettingsContent />
+      <ChatStoreProvider>
+        <SettingsContent />
+      </ChatStoreProvider>
     </MessageRealtimeProvider>
   );
 }

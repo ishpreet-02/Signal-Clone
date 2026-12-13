@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth } from "@/auth/auth-provider";
-import ChatFrame, { SignalMark } from "./chat-frame";
+import { SignalMark } from "./chat-frame";
 
 export default function ChatsPage() {
   const { user, status, error, refreshSession } = useAuth();
@@ -20,12 +20,10 @@ export default function ChatsPage() {
   }
 
   return (
-    <ChatFrame>
-      <div className="welcome-content">
-        <SignalMark />
-        <h2>Welcome to Signal</h2>
-        <p>See what&apos;s new in this update</p>
-      </div>
-    </ChatFrame>
+    <div className="welcome-content">
+      <SignalMark />
+      <h2>Welcome to Signal</h2>
+      <p>See what&apos;s new in this update</p>
+    </div>
   );
 }
