@@ -304,6 +304,8 @@ export default function ConversationSidebar() {
   const [composing, setComposing] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (status !== "authenticated") return;
@@ -322,7 +324,27 @@ export default function ConversationSidebar() {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMoreOpen(false);
+      const items = Array.from(
+        moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+      );
+      if (event.key === "Escape") {
+        setMoreOpen(false);
+        moreButtonRef.current?.focus();
+      } else if (items.length > 0 && event.key === "ArrowDown") {
+        event.preventDefault();
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        items[(index + 1) % items.length]?.focus();
+      } else if (items.length > 0 && event.key === "ArrowUp") {
+        event.preventDefault();
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        items[(index - 1 + items.length) % items.length]?.focus();
+      } else if (items.length > 0 && event.key === "Home") {
+        event.preventDefault();
+        items[0]?.focus();
+      } else if (items.length > 0 && event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1]?.focus();
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -353,6 +375,7 @@ export default function ConversationSidebar() {
           <button type="button" aria-label="New message" title="New message" onClick={() => setComposing(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
           <div className="sidebar-more-root" ref={moreRef}>
             <button
+              ref={moreButtonRef}
               type="button"
               aria-label="More chat options"
               title="More chat options"
@@ -363,7 +386,7 @@ export default function ConversationSidebar() {
               <span aria-hidden="true">•••</span>
             </button>
             {moreOpen && (
-              <div className="sidebar-dropdown" role="menu" aria-label="Chat options">
+              <div ref={moreMenuRef} className="sidebar-dropdown" role="menu" aria-label="Chat options">
                 <button
                   type="button"
                   role="menuitem"
