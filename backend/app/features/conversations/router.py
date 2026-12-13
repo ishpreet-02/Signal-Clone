@@ -24,6 +24,7 @@ from app.features.conversations.service import (
     leave_group,
     list_conversations,
     remove_group_member,
+    unblock_conversation,
     update_group_name,
     update_message_request,
 )
@@ -163,6 +164,26 @@ async def post_message_request_action(
         tuple(participant.id for participant in result.participants),
         {"type": "conversation.updated", "data": {"conversation_id": result.id}},
     )
+    return result
+
+
+@router.post("/{conversation_id}/unblock", response_model=ConversationResponse)
+async def post_unblock_conversation(
+    conversation_id: int,
+    response: Response,
+    auth: AuthenticationContext = Depends(require_csrf_protection),  # noqa: B008
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ConversationResponse:
+    response.headers["Cache-Control"] = "no-store"
+    result, changed = await _group_error_call(
+        unblock_conversation, session, auth, conversation_id
+    )
+    if changed:
+        await connection_manager.clear_conversation_typing(result.id)
+        await connection_manager.broadcast(
+            tuple(participant.id for participant in result.participants),
+            {"type": "conversation.updated", "data": {"conversation_id": result.id}},
+        )
     return result
 
 

@@ -727,3 +727,92 @@ async def update_message_request(
     except Exception:
         await session.rollback()
         raise
+
+
+async def _restored_unblock_status(
+    session: AsyncSession, conversation: Conversation, blocker_id: int
+) -> str:
+    """Restore whether a blocked direct chat was previously accepted or pending."""
+    if conversation.message_request_accepted_at is not None:
+        return "accepted"
+    requester_id = conversation.message_requester_id
+    if requester_id is None or requester_id == blocker_id:
+        return "accepted"
+    saved_contact = await session.scalar(
+        select(Contact.id).where(
+            Contact.owner_id == blocker_id,
+            Contact.contact_id == requester_id,
+        )
+    )
+    if saved_contact is not None:
+        return "accepted"
+    blocker_replied = await session.scalar(
+        select(Message.id)
+        .where(
+            Message.conversation_id == conversation.id,
+            Message.sender_id == blocker_id,
+        )
+        .limit(1)
+    )
+    if blocker_replied is not None:
+        return "accepted"
+    return "pending"
+
+
+async def unblock_conversation(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+) -> tuple[ConversationResponse, bool]:
+    await _begin_write(session, auth)
+    try:
+        conversation = await session.scalar(
+            select(Conversation)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.type == "direct",
+                ConversationMember.user_id == auth.user.id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+        if conversation is None:
+            raise ConversationOperationError(404, "Conversation not found.")
+
+        if conversation.message_request_status == "blocked":
+            if conversation.message_request_blocked_by_id != auth.user.id:
+                raise ConversationOperationError(
+                    403,
+                    "Only the user who blocked this conversation can unblock it.",
+                )
+            conversation.message_request_status = await _restored_unblock_status(
+                session, conversation, auth.user.id
+            )
+            conversation.message_request_blocked_by_id = None
+            conversation.updated_at = utc_now()
+            await session.commit()
+            result = await get_conversation(session, auth.user.id, conversation_id)
+            if result is None:
+                raise ConversationOperationError(404, "Conversation not found.")
+            return result, True
+
+        if conversation.message_request_status == "accepted" or (
+            conversation.message_request_status == "pending"
+            and conversation.message_requester_id != auth.user.id
+        ):
+            await session.commit()
+            result = await get_conversation(session, auth.user.id, conversation_id)
+            if result is None:
+                raise ConversationOperationError(404, "Conversation not found.")
+            return result, False
+
+        raise ConversationOperationError(409, "This conversation is not blocked.")
+    except ConversationOperationError:
+        await session.rollback()
+        raise
+    except Exception:
+        await session.rollback()
+        raise

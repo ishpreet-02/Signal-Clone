@@ -1438,3 +1438,160 @@ def test_websocket_ticket_is_single_use_and_rate_limited() -> None:
             await store.issue(1, session_id)
 
     asyncio.run(exercise())
+
+
+def test_unblock_pending_request_restores_pending_and_enforces_authorization(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    with (
+        TestClient(app, raise_server_exceptions=False) as client_b,
+        TestClient(app, raise_server_exceptions=False) as client_c,
+    ):
+        auth_b = login(client_b, factory, PHONE_B)
+        auth_c = login(client_c, factory, PHONE_C)
+        headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        headers_c = {"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]}
+        path = f"/api/v1/conversations/{conversation_id}"
+
+        first = client_a.post(
+            f"{path}/messages",
+            headers=headers_a,
+            json={"client_message_id": str(uuid4()), "content": "Initial request"},
+        )
+        assert first.status_code == 201
+        blocked = client_b.post(f"{path}/request/block", headers=headers_b)
+        assert blocked.status_code == 200
+        assert blocked.json()["message_request_status"] == "blocked"
+
+        assert (
+            client_b.post(f"{path}/unblock", headers={"Origin": ORIGIN}).status_code
+            == 403
+        )
+        assert (
+            client_b.post(
+                f"{path}/unblock",
+                headers={
+                    "Origin": "https://untrusted.example",
+                    "X-CSRF-Token": auth_b["csrf_token"],
+                },
+            ).status_code
+            == 403
+        )
+        assert client_a.post(f"{path}/unblock", headers=headers_a).status_code == 403
+        assert client_c.post(f"{path}/unblock", headers=headers_c).status_code == 404
+
+        ticket = client_a.post("/api/v1/auth/ws-ticket", headers=headers_a).json()[
+            "ticket"
+        ]
+        with client_a.websocket_connect("/ws", headers={"Origin": ORIGIN}) as ws_a:
+            ws_a.send_json({"type": "auth", "ticket": ticket})
+            assert ws_a.receive_json() == {"type": "authenticated"}
+
+            unblocked = client_b.post(f"{path}/unblock", headers=headers_b)
+            assert unblocked.status_code == 200
+            assert unblocked.headers["cache-control"] == "no-store"
+            assert unblocked.json()["message_request_status"] == "pending"
+            assert unblocked.json()["message_request_blocked_by_me"] is False
+            assert ws_a.receive_json() == {
+                "type": "conversation.updated",
+                "data": {"conversation_id": conversation_id},
+            }
+
+        repeated = client_b.post(f"{path}/unblock", headers=headers_b)
+        assert repeated.status_code == 200
+        assert repeated.json()["message_request_status"] == "pending"
+
+        # Recipient still cannot reply until accepting the restored pending request.
+        still_pending = client_b.post(
+            f"{path}/messages",
+            headers=headers_b,
+            json={"client_message_id": str(uuid4()), "content": "Premature reply"},
+        )
+        assert still_pending.status_code == 403
+
+        accepted = client_b.post(f"{path}/request/accept", headers=headers_b)
+        assert accepted.status_code == 200
+        assert accepted.json()["message_request_status"] == "accepted"
+
+        reply = client_b.post(
+            f"{path}/messages",
+            headers=headers_b,
+            json={"client_message_id": str(uuid4()), "content": "Now accepted"},
+        )
+        assert reply.status_code == 201
+        history = client_a.get(f"{path}/messages").json()["messages"]
+        assert [m["content"] for m in history] == ["Initial request", "Now accepted"]
+        assert user_a != user_b
+
+
+def test_unblock_accepted_conversation_restores_messaging_and_keeps_groups_unaffected(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    with TestClient(app, raise_server_exceptions=False) as client_b:
+        auth_b = login(client_b, factory, PHONE_B)
+        headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        path = f"/api/v1/conversations/{conversation_id}"
+
+        assert (
+            client_a.post(
+                f"{path}/messages",
+                headers=headers_a,
+                json={"client_message_id": str(uuid4()), "content": "Hi"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client_b.post(f"{path}/request/accept", headers=headers_b).status_code
+            == 200
+        )
+        assert (
+            client_a.post(f"{path}/request/block", headers=headers_a).status_code == 200
+        )
+
+        # Blocked participant cannot unblock; blocker restores 'accepted'.
+        assert client_b.post(f"{path}/unblock", headers=headers_b).status_code == 403
+        unblocked = client_a.post(f"{path}/unblock", headers=headers_a)
+        assert unblocked.status_code == 200
+        assert unblocked.json()["message_request_status"] == "accepted"
+        assert unblocked.json()["message_request_blocked_by_me"] is False
+
+        assert (
+            client_b.post(
+                f"{path}/messages",
+                headers=headers_b,
+                json={"client_message_id": str(uuid4()), "content": "Back online"},
+            ).status_code
+            == 201
+        )
+
+        # Groups are unaffected and return 404 from /unblock.
+        asyncio.run(create_contact_and_group_setup(factory, user_a, user_b))
+        group = client_a.post(
+            "/api/v1/conversations/groups",
+            headers=headers_a,
+            json={"name": "Test Group", "member_ids": [user_b]},
+        )
+        assert group.status_code == 201
+        group_id = group.json()["id"]
+        assert (
+            client_a.post(
+                f"/api/v1/conversations/{group_id}/unblock", headers=headers_a
+            ).status_code
+            == 404
+        )
+
+
+async def create_contact_and_group_setup(
+    factory: async_sessionmaker, owner_id: int, contact_id: int
+) -> None:
+    async with factory() as session:
+        session.add(Contact(owner_id=owner_id, contact_id=contact_id))
+        await session.commit()
