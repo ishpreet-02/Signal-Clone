@@ -92,3 +92,4 @@ class ConversationMember(Base):
         nullable=False,
     )
     left_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cleared_through_message_id: Mapped[int | None] = mapped_column(nullable=True)
