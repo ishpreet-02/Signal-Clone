@@ -305,3 +305,98 @@ test("invalid backend configuration and production HTTP fail closed", async () =
     process.env.BACKEND_API_URL = "http://127.0.0.1:8000";
   }
 });
+
+test("account deletion challenge and DELETE users/me proxy securely", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({
+      url: url.href,
+      method: init.method,
+      csrf: init.headers.get("x-csrf-token"),
+      body: init.body ? new TextDecoder().decode(init.body) : null,
+    });
+    if (url.pathname.endsWith("/delete-challenge")) {
+      return Response.json({ challenge_id: "c-1", expires_in: 300 });
+    }
+    return new Response(null, {
+      status: 204,
+      headers: { "Set-Cookie": "signal_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" },
+    });
+  });
+
+  const ch = await POST(
+    request("users/me/delete-challenge", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+    }),
+    context("users", "me", "delete-challenge"),
+  );
+  assert.equal(ch.status, 200);
+
+  const del = await DELETE(
+    request("users/me", "DELETE", {
+      headers: {
+        Origin: "http://frontend.test",
+        "Content-Type": "application/json",
+        "X-CSRF-Token": "tok",
+      },
+      body: JSON.stringify({ confirmation: "DELETE", challenge_id: "c-1", otp: "123456" }),
+    }),
+    context("users", "me"),
+  );
+  assert.equal(del.status, 204);
+  assert.match(del.headers.get("set-cookie") ?? "", /Max-Age=0/);
+  assert.deepEqual(seen, [
+    {
+      url: "http://127.0.0.1:8000/api/v1/users/me/delete-challenge",
+      method: "POST",
+      csrf: "tok",
+      body: "",
+    },
+    {
+      url: "http://127.0.0.1:8000/api/v1/users/me",
+      method: "DELETE",
+      csrf: "tok",
+      body: '{"confirmation":"DELETE","challenge_id":"c-1","otp":"123456"}',
+    },
+  ]);
+
+  const badMethod = await GET(request("users/me/delete-challenge"), context("users", "me", "delete-challenge"));
+  assert.equal(badMethod.status, 405);
+});
+
+test("attachment upload and download ticket paths allow only POST", async () => {
+  const seen = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push({ url: url.href, method: init.method });
+    return Response.json({ ok: true });
+  });
+
+  const up = await POST(
+    request("conversations/12/attachments/ticket", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+      body: "{}",
+    }),
+    context("conversations", "12", "attachments", "ticket"),
+  );
+  const down = await POST(
+    request("attachments/99/ticket", "POST", {
+      headers: { Origin: "http://frontend.test", "X-CSRF-Token": "tok" },
+    }),
+    context("attachments", "99", "ticket"),
+  );
+  assert.equal(up.status, 200);
+  assert.equal(down.status, 200);
+  assert.deepEqual(seen, [
+    { url: "http://127.0.0.1:8000/api/v1/conversations/12/attachments/ticket", method: "POST" },
+    { url: "http://127.0.0.1:8000/api/v1/attachments/99/ticket", method: "POST" },
+  ]);
+
+  assert.equal(
+    (await GET(request("conversations/12/attachments/ticket"), context("conversations", "12", "attachments", "ticket"))).status,
+    405,
+  );
+  assert.equal(
+    (await GET(request("attachments/99/ticket"), context("attachments", "99", "ticket"))).status,
+    405,
+  );
+});

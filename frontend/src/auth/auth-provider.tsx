@@ -29,6 +29,7 @@ type AuthContextValue = {
   refreshSession: () => Promise<AuthUser | null>;
   getCsrfToken: () => Promise<string>;
   setAuthenticatedUser: (user: AuthUser) => void;
+  clearAuthenticatedState: () => void;
   logout: () => Promise<void>;
 };
 
@@ -105,6 +106,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setCsrfToken(null);
   }, []);
 
+  const clearAuthenticatedState = useCallback(() => {
+    setUser(null);
+    setCsrfToken(null);
+    setError("");
+    setStatus("unauthenticated");
+    window.dispatchEvent(new Event("signal:account-deleted"));
+    router.replace("/login");
+  }, [router]);
+
   const logout = useCallback(async () => {
     const token = await getCsrfToken();
     const response = await fetch("/api/v1/auth/logout", {
@@ -134,8 +144,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({
     user, status, error, csrfToken, refreshSession, getCsrfToken,
-    setAuthenticatedUser, logout,
-  }), [user, status, error, csrfToken, refreshSession, getCsrfToken, setAuthenticatedUser, logout]);
+    setAuthenticatedUser, clearAuthenticatedState, logout,
+  }), [user, status, error, csrfToken, refreshSession, getCsrfToken, setAuthenticatedUser, clearAuthenticatedState, logout]);
 
   return (
     <AuthContext.Provider value={value}>
