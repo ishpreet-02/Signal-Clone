@@ -1,13 +1,12 @@
 "use client";
 
-import Image from "next/image";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/auth/auth-provider";
+import AvatarImage from "../avatar-image";
+import { resolveUserAvatarUrl, USER_AVATARS } from "../avatars";
 
-const avatars = Array.from({ length: 8 }, (_, index) =>
-  `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`,
-);
+const avatars = USER_AVATARS;
 
 export default function ProfileForm() {
   const router = useRouter();
@@ -22,8 +21,9 @@ export default function ProfileForm() {
   useEffect(() => {
     if (status === "authenticated" && user) {
       const timer = window.setTimeout(() => {
+        const resolvedAvatar = resolveUserAvatarUrl(user.avatar_url);
         setName(user.display_name ?? "");
-        setAvatar(user.avatar_url && avatars.includes(user.avatar_url) ? user.avatar_url : null);
+        setAvatar(resolvedAvatar && avatars.includes(resolvedAvatar) ? resolvedAvatar : null);
         setLoading(false);
       }, 0);
       return () => window.clearTimeout(timer);
@@ -74,7 +74,7 @@ export default function ProfileForm() {
   return (
     <form className="phone-form profile-form" onSubmit={submit} noValidate>
       <div className="avatar-preview">
-        {avatar ? <Image src={avatar} alt="Selected avatar" width={112} height={112} /> :
+        {avatar ? <AvatarImage src={avatar} name={name || "Profile"} size={112} /> :
           <svg viewBox="0 0 112 112" aria-label="Default profile avatar" role="img">
             <circle cx="56" cy="56" r="56" fill="#e8edf7" />
             <circle cx="56" cy="43" r="18" fill="#9aa9c5" />
@@ -86,7 +86,7 @@ export default function ProfileForm() {
         <div className="avatar-grid">
           {avatars.map((path, index) => <label key={path} className={`avatar-option${avatar === path ? " selected" : ""}`}>
             <input type="radio" name="avatar" value={path} checked={avatar === path} onChange={() => setAvatar(path)} aria-label={`Avatar ${index + 1}`} />
-            <Image src={path} alt="" width={64} height={64} />
+            <AvatarImage src={path} name={`Avatar ${index + 1}`} size={64} />
           </label>)}
         </div>
       </fieldset>

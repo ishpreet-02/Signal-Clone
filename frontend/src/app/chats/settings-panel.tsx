@@ -1,9 +1,10 @@
 "use client";
 
-import Image from "next/image";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
 import { useTheme, type ThemePreference } from "@/theme/theme-provider";
+import AvatarImage from "../avatar-image";
+import { resolveUserAvatarUrl, USER_AVATARS } from "../avatars";
 import { useChatStore } from "./chat-store-provider";
 import { ComingSoonDialog, ConfirmationDialog, DialogFrame } from "./conversation-dialogs";
 
@@ -23,10 +24,7 @@ type BlockedConversation = {
   message_request_blocked_by_me: boolean;
 };
 
-const AVATARS = Array.from(
-  { length: 8 },
-  (_, index) => `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`,
-);
+const AVATARS = USER_AVATARS;
 
 const CATEGORIES: Array<{ id: SettingsCategory; label: string }> = [
   { id: "profile", label: "Profile" },
@@ -58,8 +56,9 @@ function CategoryIcon({ category }: { category: SettingsCategory }) {
 function ProfileSection() {
   const { user, getCsrfToken, refreshSession } = useAuth();
   const [editing, setEditing] = useState(false);
+  const storedAvatar = resolveUserAvatarUrl(user?.avatar_url);
   const [name, setName] = useState(user?.display_name ?? "");
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatar_url ?? null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(storedAvatar);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
@@ -68,11 +67,11 @@ function ProfileSection() {
   const currentName = user?.display_name?.trim() || user?.phone_number || "Account";
   const unchanged =
     name.trim() === (user?.display_name ?? "").trim() &&
-    avatarUrl === (user?.avatar_url ?? null);
+    avatarUrl === storedAvatar;
 
   function startEditing() {
     setName(user?.display_name ?? "");
-    setAvatarUrl(user?.avatar_url && AVATARS.includes(user.avatar_url) ? user.avatar_url : null);
+    setAvatarUrl(storedAvatar && AVATARS.includes(storedAvatar) ? storedAvatar : null);
     setError("");
     setFeedback("");
     setEditing(true);
@@ -80,7 +79,7 @@ function ProfileSection() {
 
   function cancelEditing() {
     setName(user?.display_name ?? "");
-    setAvatarUrl(user?.avatar_url ?? null);
+    setAvatarUrl(storedAvatar);
     setError("");
     setEditing(false);
   }
@@ -138,11 +137,7 @@ function ProfileSection() {
     <div className="settings-section-stack">
       <div className="settings-profile-card">
         <span className="settings-profile-avatar">
-          {(editing ? avatarUrl : user?.avatar_url) ? (
-            <Image src={(editing ? avatarUrl : user?.avatar_url)!} alt="" width={68} height={68} />
-          ) : (
-            <span>{currentName.slice(0, 1).toUpperCase()}</span>
-          )}
+          <AvatarImage src={editing ? avatarUrl : user?.avatar_url} name={currentName} size={68} />
         </span>
         <div className="settings-profile-summary">
           <h3>{currentName}</h3>
@@ -200,7 +195,7 @@ function ProfileSection() {
                   onClick={() => setAvatarUrl(path)}
                   disabled={saving}
                 >
-                  <Image src={path} alt="" width={44} height={44} />
+                  <AvatarImage src={path} name={`Avatar ${index + 1}`} size={44} />
                 </button>
               ))}
             </div>

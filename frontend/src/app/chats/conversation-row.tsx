@@ -1,10 +1,11 @@
-import Image from "next/image";
 import Link from "next/link";
+import AvatarImage from "../avatar-image";
 
 export type ConversationRowData = {
   id: string;
   name: string;
   avatarUrl: string | null;
+  isGroup?: boolean;
   latestMessage: string | null;
   timestamp: string;
   unreadCount: number;
@@ -28,7 +29,7 @@ export default function ConversationRow({
       onFocus={onPrefetch}
     >
       <span className="conversation-avatar">
-        {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={48} height={48} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
+        <AvatarImage src={conversation.avatarUrl} name={conversation.name} size={48} isGroup={Boolean(conversation.isGroup)} />
       </span>
       <span className="conversation-row-copy">
         <span className="conversation-row-title"><strong>{conversation.name}</strong><time>{conversation.timestamp}</time></span>

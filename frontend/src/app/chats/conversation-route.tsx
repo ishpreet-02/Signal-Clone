@@ -1,9 +1,9 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import AvatarImage from "../avatar-image";
 import { getBackendHttpOrigin } from "./backend-origin";
 import ChatFrame from "./chat-frame";
 import {
@@ -1069,11 +1069,7 @@ export default function ConversationRoute() {
   const requestProfile = incomingRequest ? (
     <section className="message-request-profile" aria-label="Message request details">
       <div className="message-request-avatar" aria-hidden="true">
-        {currentConversation.avatarUrl ? (
-          <Image src={currentConversation.avatarUrl} alt="" width={80} height={80} unoptimized />
-        ) : (
-          currentConversation.name.slice(0, 1).toUpperCase()
-        )}
+        <AvatarImage src={currentConversation.avatarUrl} name={currentConversation.name} size={80} unoptimized />
       </div>
       <h2>{currentConversation.name}</h2>
       <span className="message-request-unverified">Name not verified</span>

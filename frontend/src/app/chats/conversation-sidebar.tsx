@@ -5,6 +5,8 @@ import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import AvatarImage from "../avatar-image";
+import { DEFAULT_GROUP_AVATAR, GROUP_AVATARS } from "../avatars";
 import { useChatStore } from "./chat-store-provider";
 import ConversationRow, { type ConversationRowData } from "./conversation-row";
 
@@ -41,7 +43,7 @@ function displayName(contact: Contact): string {
 
 function ContactAvatar({ contact, size = 44 }: { contact: Contact; size?: number }) {
   return <span className="conversation-avatar" style={{ width: size, height: size }}>
-    {contact.avatar_url ? <Image src={contact.avatar_url} alt="" width={size} height={size} /> : <span>{displayName(contact).slice(0, 1).toUpperCase()}</span>}
+    <AvatarImage src={contact.avatar_url} name={displayName(contact)} size={size} />
   </span>;
 }
 
@@ -237,13 +239,13 @@ function ContactPicker({ onBack }: { onBack: () => void }) {
         <button type="button" className="compose-group-button" onClick={() => void createGroup()} disabled={groupBusy || !groupName.trim()}>{groupBusy ? "Creating…" : "Create"}</button>
       </header>
       <div className="group-create-details">
-        <Image className="group-create-preview" src={groupAvatar ?? "/avatars/group-default.svg"} alt="Group avatar preview" width={72} height={72} />
+        <Image className="group-create-preview" src={groupAvatar ?? DEFAULT_GROUP_AVATAR} alt="Group avatar preview" width={72} height={72} />
         <label className="group-name-field">Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} autoFocus /></label>
         <p>{selectedMembers.length} selected member{selectedMembers.length === 1 ? "" : "s"}</p>
         <div className="group-create-selected-names">{selectedMembers.map((id) => selectedContacts[id]).filter((contact): contact is Contact => contact !== undefined).map((contact) => <span key={contact.id}>{displayName(contact)}</span>)}</div>
         <p>Choose a group avatar</p>
         <div className="group-avatar-grid" role="group" aria-label="Group avatar">
-          {Array.from({ length: 8 }, (_, index) => `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`).map((avatar) => (
+          {GROUP_AVATARS.map((avatar) => (
             <button type="button" key={avatar} aria-label={`Choose ${avatar.split("/").at(-1)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={48} height={48} /></button>
           ))}
         </div>
@@ -447,7 +449,8 @@ export default function ConversationSidebar() {
           const row: ConversationRowData = {
             id: String(item.id),
             name: item.display_name,
-            avatarUrl: item.type === "group" ? item.avatar_url ?? "/avatars/group-default.svg" : item.avatar_url,
+            avatarUrl: item.type === "group" ? item.avatar_url ?? DEFAULT_GROUP_AVATAR : item.avatar_url,
+            isGroup: item.type === "group",
             latestMessage: item.latest_message,
             previewPrefix: item.latest_message_sender_id === user?.id ? "You: " : item.type === "group"
               ? `${item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.display_name || item.participants.find((participant) => participant.id === item.latest_message_sender_id)?.phone_number || ""}: `

@@ -3,6 +3,8 @@
 import Image from "next/image";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import AvatarImage from "../avatar-image";
+import { DEFAULT_GROUP_AVATAR, GROUP_AVATARS } from "../avatars";
 import type { ChatConversation } from "./conversation-types";
 
 type DialogFrameProps = {
@@ -71,13 +73,13 @@ export function DialogFrame({ open, onClose, labelledBy, describedBy, children, 
 
 function Avatar({ name, avatarUrl, size = 72 }: { name: string; avatarUrl: string | null; size?: number }) {
   return <span className="conversation-info-avatar" style={{ width: size, height: size }}>
-    {avatarUrl ? <Image src={avatarUrl} alt="" width={size} height={size} /> : <span>{name.slice(0, 1).toUpperCase()}</span>}
+    <AvatarImage src={avatarUrl} name={name} size={size} />
   </span>;
 }
 
 function GroupAvatar({ name, avatarUrl, size = 72 }: { name: string; avatarUrl: string | null; size?: number }) {
   return <span className="conversation-info-avatar" style={{ width: size, height: size }}>
-    {avatarUrl ? <Image src={avatarUrl} alt="" width={size} height={size} /> : <Image src="/avatars/group-default.svg" alt="" width={size} height={size} />}
+    <AvatarImage src={avatarUrl || DEFAULT_GROUP_AVATAR} name={name} size={size} isGroup />
     <span className="sr-only">{name}</span>
   </span>;
 }
@@ -257,7 +259,7 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
         <h3>Group settings</h3>
         <label>Group name<input value={groupName} maxLength={100} onChange={(event) => setGroupName(event.target.value)} /></label>
         <div className="group-avatar-grid" role="group" aria-label="Group avatar">
-          {Array.from({ length: 8 }, (_, index) => `/avatars/avatar-${String(index + 1).padStart(2, "0")}.svg`).map((avatar) => (
+          {GROUP_AVATARS.map((avatar) => (
             <button type="button" key={avatar} aria-label={`Choose avatar ${avatar.slice(-6, -4)}`} aria-pressed={groupAvatar === avatar} className={groupAvatar === avatar ? "is-selected" : ""} onClick={() => setGroupAvatar(avatar)}><Image src={avatar} alt="" width={38} height={38} /></button>
           ))}
         </div>

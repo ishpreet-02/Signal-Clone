@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import { useState } from "react";
+import AvatarImage from "../avatar-image";
 import type { ChatConversation } from "./conversation-types";
 import ConversationMenu from "./conversation-menu";
 import { ComingSoonDialog, ConversationInfoPanel } from "./conversation-dialogs";
@@ -37,7 +37,7 @@ export default function ConversationHeader({ conversation, onBack, onSearch, onV
         {onBack && <button type="button" className="conversation-back-button" aria-label="Back to chats" onClick={onBack}>‹</button>}
         <button type="button" className="active-conversation-identity" onClick={() => setInfoOpen(true)} aria-label={`Conversation information for ${conversation.name}`}>
           <span className="active-conversation-avatar">
-            {conversation.avatarUrl ? <Image src={conversation.avatarUrl} alt="" width={42} height={42} /> : conversation.isGroup ? <Image src="/avatars/group-default.svg" alt="" width={42} height={42} /> : <span>{conversation.name.slice(0, 1).toUpperCase()}</span>}
+            <AvatarImage src={conversation.avatarUrl} name={conversation.name} size={42} isGroup={conversation.isGroup} />
           </span>
           <span className="active-conversation-labels">
             <strong>{conversation.name}</strong>

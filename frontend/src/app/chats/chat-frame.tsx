@@ -1,10 +1,10 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@/auth/auth-provider";
+import AvatarImage from "../avatar-image";
 import { ConfirmationDialog } from "./conversation-dialogs";
 import ConversationSidebar from "./conversation-sidebar";
 import { PlaceholderFeatureDialog } from "./placeholder-panels";
@@ -254,7 +254,7 @@ export default function ChatFrame({
                 setAccountOpen((value) => !value);
               }}
             >
-              {user?.avatar_url ? <Image src={user.avatar_url} alt="" width={34} height={34} /> : <span className="account-initial">{name.slice(0, 1).toUpperCase()}</span>}
+              <AvatarImage src={user?.avatar_url} name={name} size={34} fallbackClassName="account-initial" />
             </button>
             {accountOpen && (
               <div className="account-popover" role="menu" aria-label="Account menu">
