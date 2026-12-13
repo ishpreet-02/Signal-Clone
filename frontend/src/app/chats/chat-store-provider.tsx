@@ -37,6 +37,7 @@ export type ConversationApiItem = {
   message_request_direction: "incoming" | "outgoing" | null;
   message_request_blocked_by_me: boolean;
   message_request_accepted_at: string | null;
+  cleared_through_message_id?: number | null;
   created_at?: string;
   updated_at: string;
 };
@@ -186,8 +187,21 @@ type ChatStoreContextValue = {
     },
   ) => void;
   invalidateCachedConversation: (id: string) => void;
+  markConversationCleared: (id: string, data?: ConversationApiItem) => void;
   prefetchConversation: (id: string) => void;
 };
+
+function pruneClearedMessages(
+  messages: ConversationMessage[],
+  watermark: number | null | undefined,
+): ConversationMessage[] {
+  if (watermark === null || watermark === undefined) return messages;
+  return messages.filter((message) => {
+    const numericId = Number(message.id);
+    if (!Number.isSafeInteger(numericId)) return true;
+    return numericId > watermark;
+  });
+}
 
 const ChatStoreContext = createContext<ChatStoreContextValue | null>(null);
 
@@ -207,6 +221,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
   const hasLoadedListRef = useRef(false);
   const listRequestRef = useRef<Promise<void> | null>(null);
   const cacheMirrorRef = useRef<Record<string, CachedConversationEntry>>({});
+  const clearedWatermarkRef = useRef<Record<string, number>>({});
   const prefetchInFlightRef = useRef(new Set<string>());
 
   useEffect(() => {
@@ -216,6 +231,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
 
     if (status !== "authenticated" || !user || previousUserId !== user.id) {
       cacheMirrorRef.current = {};
+      clearedWatermarkRef.current = {};
       prefetchInFlightRef.current.clear();
       if (status !== "authenticated" || !user) {
         hasLoadedListRef.current = false;
@@ -276,7 +292,33 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
           }
           if (userIdRef.current !== currentUserId) return;
           hasLoadedListRef.current = true;
-          setConversations(data as ConversationApiItem[]);
+          const items = data as ConversationApiItem[];
+          const raisedWatermarks: Record<string, number> = {};
+          for (const item of items) {
+            const convId = String(item.id);
+            const watermark = item.cleared_through_message_id;
+            if (typeof watermark === "number" && watermark > (clearedWatermarkRef.current[convId] ?? 0)) {
+              clearedWatermarkRef.current[convId] = watermark;
+              raisedWatermarks[convId] = watermark;
+            }
+          }
+          if (Object.keys(raisedWatermarks).length > 0) {
+            commitCache((prev) => {
+              let changed = false;
+              const next: Record<string, CachedConversationEntry> = { ...prev };
+              for (const [convId, watermark] of Object.entries(raisedWatermarks)) {
+                const entry = prev[convId];
+                if (!entry || entry.userId !== currentUserId) continue;
+                const pruned = pruneClearedMessages(entry.messages, watermark);
+                if (pruned.length !== entry.messages.length) {
+                  changed = true;
+                  next[convId] = { ...entry, messages: pruned, needsFullSync: false };
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+          setConversations(items);
           setConversationsState("ready");
         } catch (cause) {
           if (userIdRef.current !== currentUserId) return;
@@ -296,7 +338,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       listRequestRef.current = run;
       return run;
     },
-    [refreshSession],
+    [commitCache, refreshSession],
   );
 
   const upsertConversationMeta = useCallback(
@@ -327,12 +369,21 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
         if (convStatus === "error" && existing?.userId === currentUserId && existing.status === "ready") {
           return prev;
         }
+        const incomingWatermark = data?.cleared_through_message_id;
+        if (typeof incomingWatermark === "number") {
+          clearedWatermarkRef.current[id] = Math.max(
+            clearedWatermarkRef.current[id] ?? 0,
+            incomingWatermark,
+          );
+        }
+        const effectiveWatermark = clearedWatermarkRef.current[id];
         const entry: CachedConversationEntry =
           existing && existing.userId === currentUserId
             ? {
                 ...existing,
                 status: convStatus,
                 data: data ?? existing.data,
+                messages: pruneClearedMessages(existing.messages, effectiveWatermark),
                 lastAccessedAt: Date.now(),
               }
             : {
@@ -370,10 +421,12 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       commitCache((prev) => {
         const existing = prev[id]?.userId === currentUserId ? prev[id] : undefined;
         const result = updater(existing);
+        const watermark = clearedWatermarkRef.current[id];
+        const visibleMessages = pruneClearedMessages(result.messages, watermark);
         const trimmed = trimCachedMessages(
-          result.messages,
-          result.hasMoreOlder,
-          result.olderCursor,
+          visibleMessages,
+          watermark !== undefined && visibleMessages.length === 0 ? false : result.hasMoreOlder,
+          watermark !== undefined && visibleMessages.length === 0 ? null : result.olderCursor,
         );
         const entry: CachedConversationEntry = existing
           ? {
@@ -503,6 +556,8 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       const currentUserId = userIdRef.current;
       if (!message || currentUserId === null) return;
       const convId = String(message.conversation_id);
+      const watermark = clearedWatermarkRef.current[convId];
+      if (typeof watermark === "number" && message.id <= watermark) return;
       if (!cacheMirrorRef.current[convId]) return;
       commitCache((prev) => {
         const entry = prev[convId];
@@ -587,6 +642,48 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
     };
   }, [commitCache, refreshConversations, status, user]);
 
+  const markConversationCleared = useCallback(
+    (id: string, data?: ConversationApiItem) => {
+      const currentUserId = userIdRef.current;
+      if (currentUserId === null) return;
+      if (typeof data?.cleared_through_message_id === "number") {
+        clearedWatermarkRef.current[id] = Math.max(
+          clearedWatermarkRef.current[id] ?? 0,
+          data.cleared_through_message_id,
+        );
+      }
+      commitCache((prev) => {
+        const existing = prev[id]?.userId === currentUserId ? prev[id] : undefined;
+        const entry: CachedConversationEntry = {
+          userId: currentUserId,
+          status: "ready",
+          data: data ?? existing?.data,
+          messages: [],
+          messagesLoaded: true,
+          messagesError: "",
+          hasMoreOlder: false,
+          olderCursor: null,
+          needsFullSync: false,
+          lastAccessedAt: Date.now(),
+        };
+        return { ...prev, [id]: entry };
+      });
+      setConversations((prev) =>
+        prev.map((item) =>
+          String(item.id) !== id
+            ? item
+            : {
+                ...item,
+                ...(data ?? {}),
+                latest_message: null,
+                unread_count: 0,
+              },
+        ),
+      );
+    },
+    [commitCache],
+  );
+
   const value = useMemo<ChatStoreContextValue>(
     () => ({
       conversations,
@@ -597,6 +694,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       upsertConversationMeta,
       upsertConversationMessages,
       invalidateCachedConversation,
+      markConversationCleared,
       prefetchConversation,
     }),
     [
@@ -605,6 +703,7 @@ export function ChatStoreProvider({ children }: { children: ReactNode }) {
       conversationsError,
       conversationsState,
       invalidateCachedConversation,
+      markConversationCleared,
       prefetchConversation,
       refreshConversations,
       upsertConversationMessages,

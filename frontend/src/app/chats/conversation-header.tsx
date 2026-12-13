@@ -14,6 +14,7 @@ type ConversationHeaderProps = {
   onVideoCall?: () => void;
   currentUserId?: number;
   onConversationChanged?: () => void;
+  onClearConversation?: () => boolean | void | Promise<boolean | void>;
   onLeaveGroup?: () => void;
 };
 
@@ -27,7 +28,7 @@ function HeaderIcon({ name }: { name: "phone" | "video" | "search" | "more" }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-export default function ConversationHeader({ conversation, onBack, onSearch, onVoiceCall, onVideoCall, currentUserId, onConversationChanged, onLeaveGroup }: ConversationHeaderProps) {
+export default function ConversationHeader({ conversation, onBack, onSearch, onVoiceCall, onVideoCall, currentUserId, onConversationChanged, onClearConversation, onLeaveGroup }: ConversationHeaderProps) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [comingSoon, setComingSoon] = useState("");
   return (
@@ -47,7 +48,7 @@ export default function ConversationHeader({ conversation, onBack, onSearch, onV
           <button type="button" className="active-header-button" aria-label="Voice call" title="Voice call" onClick={() => onVoiceCall ? onVoiceCall() : setComingSoon("Voice calls")}><HeaderIcon name="phone" /></button>
           <button type="button" className="active-header-button" aria-label="Video call" title="Video call" onClick={() => onVideoCall ? onVideoCall() : setComingSoon("Video calls")}><HeaderIcon name="video" /></button>
           <button type="button" className="active-header-button" aria-label="Search in conversation" title="Search" onClick={() => onSearch ? onSearch() : setComingSoon("Conversation search")}><HeaderIcon name="search" /></button>
-          <ConversationMenu conversation={conversation} onViewInfo={() => setInfoOpen(true)} onSearch={onSearch ?? (() => setComingSoon("Conversation search"))} />
+          <ConversationMenu conversation={conversation} onViewInfo={() => setInfoOpen(true)} onSearch={onSearch ?? (() => setComingSoon("Conversation search"))} onClearConversation={onClearConversation} />
         </div>
       </header>
       <ConversationInfoPanel key={`${conversation.id}:${conversation.updatedAt ?? ""}`} conversation={conversation} open={infoOpen} onClose={() => setInfoOpen(false)} currentUserId={currentUserId} onChanged={onConversationChanged} onLeave={onLeaveGroup} />

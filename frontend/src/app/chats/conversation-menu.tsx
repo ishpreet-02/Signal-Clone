@@ -8,14 +8,16 @@ type ConversationMenuProps = {
   conversation: ChatConversation;
   onViewInfo: () => void;
   onSearch: () => void;
-  onClearConversation?: () => void;
+  onClearConversation?: () => boolean | void | Promise<boolean | void>;
 };
 
 export default function ConversationMenu({ conversation, onViewInfo, onSearch, onClearConversation }: ConversationMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const clearInFlight = useRef(false);
   const [open, setOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [comingSoon, setComingSoon] = useState("");
 
   const closeMenu = useCallback((restoreFocus = true) => {
@@ -77,13 +79,28 @@ export default function ConversationMenu({ conversation, onViewInfo, onSearch, o
       <ConfirmationDialog
         open={confirmOpen}
         title="Clear conversation?"
-        description="This action is not available yet. No messages will be removed."
-        confirmLabel="Continue"
-        onCancel={() => setConfirmOpen(false)}
+        description="This will clear all existing messages in this conversation for you. Other participants will retain their messages."
+        confirmLabel={clearing ? "Clearing…" : "Clear conversation"}
+        busy={clearing}
+        onCancel={() => {
+          if (!clearing) setConfirmOpen(false);
+        }}
         onConfirm={() => {
-          setConfirmOpen(false);
-          if (onClearConversation) onClearConversation();
-          else setComingSoon("Clear conversation");
+          if (!onClearConversation) {
+            setConfirmOpen(false);
+            return;
+          }
+          if (clearInFlight.current) return;
+          clearInFlight.current = true;
+          setClearing(true);
+          void Promise.resolve(onClearConversation())
+            .then(() => {
+              setConfirmOpen(false);
+            })
+            .finally(() => {
+              clearInFlight.current = false;
+              setClearing(false);
+            });
         }}
       />
       <ComingSoonDialog feature={comingSoon} open={!!comingSoon} onClose={() => setComingSoon("")} />

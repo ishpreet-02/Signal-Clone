@@ -80,11 +80,13 @@ export default function ConversationRoute() {
     upsertConversationMeta,
     upsertConversationMessages,
     invalidateCachedConversation,
+    markConversationCleared,
   } = useChatStore();
 
   const [comingSoon, setComingSoon] = useState("");
   const [requestAction, setRequestAction] = useState<"accept" | "block" | "unblock" | null>(null);
   const [requestError, setRequestError] = useState("");
+  const [clearFeedback, setClearFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [confirmUnblock, setConfirmUnblock] = useState(false);
   const [showRequestMenu, setShowRequestMenu] = useState(false);
@@ -393,6 +395,7 @@ export default function ConversationRoute() {
       olderRequest.current = false;
       setLoadingOlder(false);
       setRequestError("");
+      setClearFeedback(null);
       setConfirmBlock(false);
       setConfirmUnblock(false);
       setShowRequestMenu(false);
@@ -813,6 +816,42 @@ export default function ConversationRoute() {
     [activeConversationId, getCsrfToken, refreshSession, upsertConversationMeta, userId],
   );
 
+  const performClearConversation = useCallback(async () => {
+    const id = activeConversationId;
+    if (!id || userId === null) return;
+    setClearFeedback(null);
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch(`/api/v1/conversations/${id}/clear`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+      });
+      if (response.status === 401) {
+        void refreshSession();
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(body?.detail || "Unable to clear this conversation.");
+      }
+      const updated = (await response.json()) as ConversationApiItem;
+      markConversationCleared(id, updated);
+      emitSidebarRefresh();
+      setClearFeedback({ kind: "success", text: "Conversation history cleared." });
+    } catch (cause) {
+      setClearFeedback({
+        kind: "error",
+        text: cause instanceof Error ? cause.message : "Unable to clear this conversation.",
+      });
+    }
+  }, [activeConversationId, getCsrfToken, markConversationCleared, refreshSession, userId]);
+
+  useEffect(() => {
+    if (!clearFeedback || clearFeedback.kind !== "success") return;
+    const timer = window.setTimeout(() => setClearFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [clearFeedback]);
+
   const performUnblock = useCallback(async () => {
     const id = activeConversationId;
     if (!id || userId === null || requestActionInFlight.current) return;
@@ -965,12 +1004,28 @@ export default function ConversationRoute() {
           conversation={currentConversation}
           currentUserId={user.id}
           onConversationChanged={() => activeConversationId && void loadConversation(activeConversationId)}
+          onClearConversation={!activeFixture ? performClearConversation : undefined}
           onLeaveGroup={() => {
             if (activeConversationId) invalidateCachedConversation(activeConversationId);
             router.push("/chats");
           }}
           onBack={() => router.push("/chats")}
         />
+        {clearFeedback && (
+          <div
+            className={`conversation-status-banner${clearFeedback.kind === "error" ? " is-error" : ""}`}
+            role={clearFeedback.kind === "error" ? "alert" : "status"}
+          >
+            <span>{clearFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setClearFeedback(null)}
+              aria-label="Dismiss notification"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <MessageList
           conversationId={currentConversation.id}
           messages={activeFixture?.messages ?? cachedEntry?.messages ?? []}

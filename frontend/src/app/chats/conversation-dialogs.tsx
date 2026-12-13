@@ -284,23 +284,24 @@ export function ConversationInfoPanel({ conversation, open, onClose, currentUser
   );
 }
 
-export function ConfirmationDialog({ open, title, description, confirmLabel = "Confirm", onConfirm, onCancel }: {
+export function ConfirmationDialog({ open, title, description, confirmLabel = "Confirm", busy = false, onConfirm, onCancel }: {
   open: boolean;
   title: string;
   description: string;
   confirmLabel?: string;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const titleId = useId();
   const descriptionId = useId();
   return (
-    <DialogFrame open={open} onClose={onCancel} labelledBy={titleId} describedBy={descriptionId} panelClass="confirmation-dialog">
+    <DialogFrame open={open} onClose={busy ? () => {} : onCancel} labelledBy={titleId} describedBy={descriptionId} panelClass="confirmation-dialog">
       <h2 id={titleId}>{title}</h2>
       <p id={descriptionId}>{description}</p>
       <div className="dialog-actions">
-        <button type="button" className="dialog-secondary" onClick={onCancel} data-dialog-initial-focus>Cancel</button>
-        <button type="button" className="dialog-danger" onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" className="dialog-secondary" onClick={onCancel} disabled={busy} data-dialog-initial-focus>Cancel</button>
+        <button type="button" className="dialog-danger" onClick={onConfirm} disabled={busy}>{confirmLabel}</button>
       </div>
     </DialogFrame>
   );
