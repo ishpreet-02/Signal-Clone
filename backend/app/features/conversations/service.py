@@ -15,7 +15,7 @@ from app.features.conversations.schemas import (
     ConversationResponse,
     GroupConversationCreate,
 )
-from app.features.messages.models import Message, MessageReceipt
+from app.features.messages.models import Attachment, Message, MessageReceipt
 from app.features.users.models import User
 
 
@@ -65,7 +65,7 @@ async def create_or_get_direct_conversation(
     await _begin_write(session, auth)
     try:
         participant = await session.get(User, participant_id)
-        if participant is None:
+        if participant is None or participant.deleted_at is not None:
             raise ConversationOperationError(404, "Registered user not found.")
 
         key = _direct_key(user_id, participant_id)
@@ -146,7 +146,9 @@ async def create_group_conversation(
     try:
         users = set(
             await session.scalars(
-                select(User.id).where(User.id.in_(payload.member_ids))
+                select(User.id).where(
+                    User.id.in_(payload.member_ids), User.deleted_at.is_(None)
+                )
             )
         )
         if users != set(payload.member_ids):
@@ -244,7 +246,11 @@ async def add_group_members(
         if auth.user.id in member_ids:
             raise ConversationOperationError(409, "You are already in this group.")
         users = set(
-            await session.scalars(select(User.id).where(User.id.in_(member_ids)))
+            await session.scalars(
+                select(User.id).where(
+                    User.id.in_(member_ids), User.deleted_at.is_(None)
+                )
+            )
         )
         if users != set(member_ids):
             raise ConversationOperationError(404, "Registered user not found.")
@@ -504,6 +510,7 @@ async def _load_conversation_responses(
         await session.execute(
             select(
                 ranked_messages.c.conversation_id,
+                ranked_messages.c.message_id,
                 ranked_messages.c.sender_id,
                 ranked_messages.c.content,
                 ranked_messages.c.created_at,
@@ -511,6 +518,15 @@ async def _load_conversation_responses(
         )
     ).all()
     latest = {row.conversation_id: row for row in latest_rows}
+    latest_message_ids = [row.message_id for row in latest_rows]
+    latest_attachments: dict[int, Attachment] = {}
+    if latest_message_ids:
+        att_rows = (
+            await session.scalars(
+                select(Attachment).where(Attachment.message_id.in_(latest_message_ids))
+            )
+        ).all()
+        latest_attachments = {att.message_id: att for att in att_rows}
 
     read_receipt_exists = (
         select(MessageReceipt.id)
@@ -563,12 +579,31 @@ async def _load_conversation_responses(
             conversation.name
             if conversation.type == "group"
             else (
-                (other.display_name or other.phone_number)
+                "Deleted account"
+                if other is not None and other.deleted_at is not None
+                else (other.display_name or other.phone_number)
                 if other
                 else "Unknown contact"
             )
         )
         latest_message = latest.get(conversation.id)
+        latest_attachment = (
+            latest_attachments.get(latest_message.message_id)
+            if latest_message is not None
+            else None
+        )
+        latest_preview: str | None = None
+        if latest_message is not None:
+            if latest_message.content.strip():
+                latest_preview = latest_message.content
+            elif latest_attachment is not None:
+                latest_preview = (
+                    "Photo"
+                    if latest_attachment.is_image
+                    else latest_attachment.original_filename
+                )
+            else:
+                latest_preview = latest_message.content
         activity_at = max(
             conversation.updated_at,
             (
@@ -586,18 +621,31 @@ async def _load_conversation_responses(
                 created_by_id=conversation.created_by_id,
                 member_count=len(members),
                 display_name=display_name,
-                avatar_url=(other.avatar_url if other else conversation.avatar_url),
+                avatar_url=(
+                    None
+                    if other is not None and other.deleted_at is not None
+                    else (other.avatar_url if other else conversation.avatar_url)
+                ),
                 participants=[
                     ConversationParticipantResponse(
                         id=user.id,
-                        display_name=user.display_name,
-                        phone_number=user.phone_number,
-                        avatar_url=user.avatar_url,
+                        display_name=(
+                            "Deleted account"
+                            if user.deleted_at is not None
+                            else user.display_name
+                        ),
+                        phone_number=""
+                        if user.deleted_at is not None
+                        else user.phone_number,
+                        avatar_url=None
+                        if user.deleted_at is not None
+                        else user.avatar_url,
                         role=roles[conversation.id][user.id],
+                        is_deleted=user.deleted_at is not None,
                     )
                     for user in members
                 ],
-                latest_message=latest_message.content if latest_message else None,
+                latest_message=latest_preview,
                 latest_message_sender_id=(
                     latest_message.sender_id if latest_message else None
                 ),

@@ -99,6 +99,7 @@ class ConversationParticipantResponse(BaseModel):
     phone_number: str
     avatar_url: str | None
     role: Literal["admin", "member"]
+    is_deleted: bool = False
 
 
 class ConversationResponse(BaseModel):

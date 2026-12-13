@@ -20,6 +20,38 @@ class MessageCreate(BaseModel):
         return value
 
 
+class AttachmentResponse(BaseModel):
+    id: int
+    original_filename: str
+    content_type: str
+    size_bytes: int
+    is_image: bool
+
+
+class AttachmentUploadTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="application/octet-stream", max_length=128)
+    size_bytes: int = Field(gt=0)
+    client_message_id: UUID
+    content: str = Field(default="", max_length=10000)
+
+    @field_validator("content")
+    @classmethod
+    def trim_caption(cls, value: str) -> str:
+        return value.strip()
+
+
+class AttachmentUploadTicketResponse(BaseModel):
+    upload_ticket: str
+    max_bytes: int
+
+
+class AttachmentDownloadTicketResponse(BaseModel):
+    download_ticket: str
+
+
 class MessageResponse(BaseModel):
     id: int
     conversation_id: int
@@ -30,6 +62,7 @@ class MessageResponse(BaseModel):
     sender_name: str
     sender_avatar_url: str | None
     status: Literal["sent", "delivered", "read"] = "sent"
+    attachment: AttachmentResponse | None = None
 
     @field_serializer("created_at")
     def serialize_created_at(self, value: datetime) -> str:

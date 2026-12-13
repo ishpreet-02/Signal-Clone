@@ -288,6 +288,20 @@ class ConnectionManager:
         for conn in connections_to_close:
             await self._close_websocket(conn, code=1001, reason="Server shutting down.")
 
+    async def disconnect_user(
+        self,
+        user_id: int,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        code: int = 4401,
+        reason: str = "Account deleted.",
+    ) -> None:
+        with self._lock:
+            connections = list(self._by_user.get(user_id, ()))
+        for conn in connections:
+            await disconnect_connection(conn, session_factory)
+            await self._close_websocket(conn, code=code, reason=reason)
+
     async def broadcast(
         self, participant_ids: tuple[int, ...], event: dict[str, object]
     ) -> None:
@@ -391,10 +405,12 @@ async def _presence_observers(
         return tuple(
             await session.scalars(
                 select(ConversationMember.user_id)
+                .join(User, User.id == ConversationMember.user_id)
                 .where(
                     ConversationMember.conversation_id.in_(conversation_ids),
                     ConversationMember.user_id != user_id,
                     ConversationMember.left_at.is_(None),
+                    User.deleted_at.is_(None),
                 )
                 .distinct()
             )
@@ -512,7 +528,9 @@ async def _send_presence_snapshot(
     other_ids = [user_id for user_id in participants if user_id != connection.user_id]
     async with session_factory() as session:
         users = (
-            await session.scalars(select(User).where(User.id.in_(other_ids)))
+            await session.scalars(
+                select(User).where(User.id.in_(other_ids), User.deleted_at.is_(None))
+            )
         ).all()
     for user in users:
         online = await connection_manager.is_online(user.id)
@@ -564,7 +582,8 @@ async def _session_is_active(
     async with session_factory() as session:
         record = await session.scalar(
             select(Session)
-            .where(Session.id == session_id)
+            .join(User, User.id == Session.user_id)
+            .where(Session.id == session_id, User.deleted_at.is_(None))
             .execution_options(populate_existing=True)
         )
         return bool(

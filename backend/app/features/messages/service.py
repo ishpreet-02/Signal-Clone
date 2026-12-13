@@ -10,8 +10,20 @@ from app.features.auth.dependencies import AuthenticationContext
 from app.features.auth.models import Session
 from app.features.contacts.models import Contact
 from app.features.conversations.models import Conversation, ConversationMember
-from app.features.messages.models import Message, MessageReceipt
-from app.features.messages.schemas import MessagePage, MessageResponse, ReceiptUpdate
+from app.features.messages.attachments import (
+    AttachmentValidationError,
+    remove_storage_file,
+    sanitize_filename,
+    validate_declared_type,
+)
+from app.features.messages.models import Attachment, Message, MessageReceipt
+from app.features.messages.schemas import (
+    AttachmentResponse,
+    AttachmentUploadTicketRequest,
+    MessagePage,
+    MessageResponse,
+    ReceiptUpdate,
+)
 from app.features.users.models import User
 
 
@@ -73,8 +85,12 @@ async def _begin_write(session: AsyncSession, auth: AuthenticationContext) -> No
 
 
 def _to_response(
-    message: Message, sender: User, status: str = "sent"
+    message: Message,
+    sender: User,
+    status: str = "sent",
+    attachment: Attachment | None = None,
 ) -> MessageResponse:
+    deleted_sender = sender.deleted_at is not None
     return MessageResponse(
         id=message.id,
         conversation_id=message.conversation_id,
@@ -82,9 +98,22 @@ def _to_response(
         client_message_id=message.client_message_id,
         content=message.content,
         created_at=message.created_at,
-        sender_name=sender.display_name or sender.phone_number,
-        sender_avatar_url=sender.avatar_url,
+        sender_name="Deleted account"
+        if deleted_sender
+        else (sender.display_name or sender.phone_number),
+        sender_avatar_url=None if deleted_sender else sender.avatar_url,
         status=status,
+        attachment=(
+            AttachmentResponse(
+                id=attachment.id,
+                original_filename=attachment.original_filename,
+                content_type=attachment.content_type,
+                size_bytes=attachment.size_bytes,
+                is_image=attachment.is_image,
+            )
+            if attachment is not None
+            else None
+        ),
     )
 
 
@@ -96,6 +125,20 @@ async def _page_responses(
     hide_read: bool = False,
 ) -> list[MessageResponse]:
     outgoing_ids = [message.id for message, _ in rows if message.sender_id == user_id]
+    attachment_message_ids = [
+        message.id for message, _ in rows if message.has_attachment
+    ]
+    attachments_by_message_id: dict[int, Attachment] = {}
+    if attachment_message_ids:
+        att_rows = (
+            await session.scalars(
+                select(Attachment).where(
+                    Attachment.message_id.in_(attachment_message_ids)
+                )
+            )
+        ).all()
+        attachments_by_message_id = {att.message_id: att for att in att_rows}
+
     receipt_counts: dict[int, tuple[int, int, int]] = {}
     if outgoing_ids:
         counts = (
@@ -123,7 +166,14 @@ async def _page_responses(
                 status = "read"
             elif total > 0 and delivered == total:
                 status = "delivered"
-        responses.append(_to_response(message, sender, status))
+        responses.append(
+            _to_response(
+                message,
+                sender,
+                status,
+                attachment=attachments_by_message_id.get(message.id),
+            )
+        )
     return responses
 
 
@@ -180,6 +230,20 @@ async def submit_message(
             raise MessageOperationError(
                 403, "Accept this message request before replying."
             )
+        if conversation.type == "direct":
+            deleted_peer = await session.scalar(
+                select(User.id)
+                .join(ConversationMember, ConversationMember.user_id == User.id)
+                .where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.user_id != user_id,
+                    ConversationMember.left_at.is_(None),
+                    User.deleted_at.is_not(None),
+                )
+            )
+            if deleted_peer is not None:
+                await session.rollback()
+                raise MessageOperationError(409, "This account has been deleted.")
 
         existing = await session.scalar(
             select(Message).where(
@@ -190,6 +254,7 @@ async def submit_message(
         if existing is not None:
             if (
                 existing.conversation_id != conversation_id
+                or existing.has_attachment
                 or existing.content != content
             ):
                 await session.rollback()
@@ -285,6 +350,7 @@ async def submit_message(
         if (
             existing is not None
             and existing.conversation_id == conversation_id
+            and not existing.has_attachment
             and existing.content == content
         ):
             sender = await session.get(User, user_id)
@@ -519,3 +585,278 @@ async def acknowledge_receipts(
     except Exception:
         await session.rollback()
         raise
+
+
+async def _ensure_send_authorized(
+    session: AsyncSession, conversation_id: int, user_id: int
+) -> Conversation:
+    conversation = await session.scalar(
+        select(Conversation)
+        .join(
+            ConversationMember,
+            Conversation.id == ConversationMember.conversation_id,
+        )
+        .where(
+            Conversation.id == conversation_id,
+            ConversationMember.user_id == user_id,
+            ConversationMember.left_at.is_(None),
+        )
+    )
+    if conversation is None:
+        raise MessageOperationError(404, "Conversation not found.")
+    if (
+        conversation.type == "direct"
+        and conversation.message_request_status == "blocked"
+    ):
+        raise MessageOperationError(403, "This conversation is blocked.")
+    if (
+        conversation.type == "direct"
+        and conversation.message_request_status == "pending"
+        and conversation.message_requester_id != user_id
+    ):
+        raise MessageOperationError(403, "Accept this message request before replying.")
+    if conversation.type == "direct":
+        deleted_peer = await session.scalar(
+            select(User.id)
+            .join(ConversationMember, ConversationMember.user_id == User.id)
+            .where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id != user_id,
+                ConversationMember.left_at.is_(None),
+                User.deleted_at.is_not(None),
+            )
+        )
+        if deleted_peer is not None:
+            raise MessageOperationError(409, "This account has been deleted.")
+    return conversation
+
+
+async def prepare_attachment_upload(
+    session: AsyncSession,
+    auth: AuthenticationContext,
+    conversation_id: int,
+    payload: AttachmentUploadTicketRequest,
+    *,
+    max_bytes: int,
+) -> tuple[str, str, str, bool]:
+    if payload.size_bytes > max_bytes:
+        raise MessageOperationError(
+            413,
+            f"Attachment exceeds the {max_bytes // (1024 * 1024)} MB limit.",
+        )
+    try:
+        safe_name, ext = sanitize_filename(payload.filename)
+        canonical_type, is_image = validate_declared_type(ext, payload.content_type)
+    except AttachmentValidationError as exc:
+        raise MessageOperationError(exc.status_code, exc.detail) from exc
+
+    await _ensure_send_authorized(session, conversation_id, auth.user.id)
+    existing = await session.scalar(
+        select(Message).where(
+            Message.sender_id == auth.user.id,
+            Message.client_message_id == payload.client_message_id,
+        )
+    )
+    if existing is not None and (
+        existing.conversation_id != conversation_id
+        or not existing.has_attachment
+        or existing.content != payload.content
+    ):
+        raise MessageOperationError(
+            409, "This message identifier was already used for different content."
+        )
+    return safe_name, ext, canonical_type, is_image
+
+
+async def submit_attachment_message(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    session_id: UUID,
+    conversation_id: int,
+    client_message_id: UUID,
+    content: str,
+    original_filename: str,
+    storage_key: str,
+    content_type: str,
+    size_bytes: int,
+    is_image: bool,
+    upload_dir: str,
+) -> MessageSubmission:
+    if session.in_transaction():
+        await session.commit()
+    await session.execute(text("BEGIN IMMEDIATE"))
+    try:
+        db_session = await session.scalar(
+            select(Session)
+            .where(Session.id == session_id)
+            .execution_options(populate_existing=True)
+        )
+        sender = await session.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .execution_options(populate_existing=True)
+        )
+        if (
+            db_session is None
+            or db_session.user_id != user_id
+            or db_session.revoked_at is not None
+            or db_session.expires_at <= utc_now()
+            or sender is None
+            or sender.deleted_at is not None
+        ):
+            raise MessageOperationError(401, "Unauthorized.")
+
+        conversation = await _ensure_send_authorized(session, conversation_id, user_id)
+
+        existing = await session.scalar(
+            select(Message).where(
+                Message.sender_id == user_id,
+                Message.client_message_id == client_message_id,
+            )
+        )
+        if existing is not None:
+            if (
+                existing.conversation_id != conversation_id
+                or not existing.has_attachment
+                or existing.content != content
+            ):
+                raise MessageOperationError(
+                    409,
+                    "This message identifier was already used for different content.",
+                )
+            existing_att = await session.scalar(
+                select(Attachment).where(Attachment.message_id == existing.id)
+            )
+            if (
+                existing_att is None
+                or existing_att.original_filename != original_filename
+                or existing_att.size_bytes != size_bytes
+            ):
+                raise MessageOperationError(
+                    409,
+                    "This message identifier was already used for different content.",
+                )
+            remove_storage_file(upload_dir, storage_key)
+            hide_read = (
+                conversation.type == "direct"
+                and conversation.message_request_status == "pending"
+                and conversation.message_requester_id == user_id
+            )
+            participants = tuple(
+                await session.scalars(
+                    select(ConversationMember.user_id).where(
+                        ConversationMember.conversation_id == conversation_id,
+                        ConversationMember.left_at.is_(None),
+                    )
+                )
+            )
+            response = (
+                await _page_responses(
+                    session, user_id, [(existing, sender)], hide_read=hide_read
+                )
+            )[0]
+            await session.commit()
+            return MessageSubmission(
+                response, participants, conversation.type == "group"
+            )
+
+        now = utc_now()
+        message = Message(
+            conversation_id=conversation_id,
+            sender_id=user_id,
+            client_message_id=client_message_id,
+            content=content,
+            has_attachment=True,
+            created_at=now,
+        )
+        session.add(message)
+        await session.flush()
+
+        attachment = Attachment(
+            message_id=message.id,
+            original_filename=original_filename,
+            storage_key=storage_key,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            is_image=is_image,
+            created_at=now,
+        )
+        session.add(attachment)
+
+        recipient_ids = tuple(
+            member_user_id
+            for member_user_id in await session.scalars(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conversation_id,
+                    ConversationMember.left_at.is_(None),
+                )
+            )
+            if member_user_id != user_id
+        )
+        session.add_all(
+            MessageReceipt(message_id=message.id, user_id=member_user_id)
+            for member_user_id in recipient_ids
+        )
+        if (
+            conversation.type == "direct"
+            and conversation.message_request_status is None
+        ):
+            recipient_id = recipient_ids[0] if recipient_ids else None
+            recipient_saved_sender = (
+                await session.scalar(
+                    select(Contact.id).where(
+                        Contact.owner_id == recipient_id,
+                        Contact.contact_id == user_id,
+                    )
+                )
+                if recipient_id is not None
+                else None
+            )
+            conversation.message_request_status = (
+                "accepted" if recipient_saved_sender is not None else "pending"
+            )
+            conversation.message_requester_id = user_id
+        conversation.updated_at = now
+        await session.flush()
+        response = _to_response(message, sender, attachment=attachment)
+        await session.commit()
+        return MessageSubmission(
+            response, (user_id, *recipient_ids), conversation.type == "group"
+        )
+    except Exception:
+        await session.rollback()
+        remove_storage_file(upload_dir, storage_key)
+        raise
+
+
+async def authorize_attachment_access(
+    session: AsyncSession, user_id: int, attachment_id: int
+) -> Attachment:
+    row = (
+        await session.execute(
+            select(Attachment, Message, Conversation, ConversationMember)
+            .join(Message, Message.id == Attachment.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Attachment.id == attachment_id,
+                ConversationMember.user_id == user_id,
+                ConversationMember.left_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise MessageOperationError(404, "Attachment not found.")
+    attachment, message, conversation, member = row
+    if conversation.type == "group" and message.created_at < member.joined_at:
+        raise MessageOperationError(404, "Attachment not found.")
+    if (
+        member.cleared_through_message_id is not None
+        and message.id <= member.cleared_through_message_id
+    ):
+        raise MessageOperationError(404, "Attachment not found.")
+    return attachment
