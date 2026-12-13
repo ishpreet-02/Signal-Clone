@@ -93,6 +93,27 @@ def login(client: TestClient, factory: async_sessionmaker, phone: str) -> dict:
     return response.json()
 
 
+def receive_expected_event(
+    websocket,
+    expected_type: str,
+    *,
+    allowed_presence_user_ids: set[int] | None = None,
+    max_events: int = 4,
+) -> dict:
+    allowed_users = allowed_presence_user_ids or set()
+    for _ in range(max_events):
+        event = websocket.receive_json()
+        if event.get("type") == expected_type:
+            return event
+        if (
+            event.get("type") == "presence.updated"
+            and event.get("data", {}).get("user_id") in allowed_users
+        ):
+            continue
+        raise AssertionError(f"Unexpected event before {expected_type}: {event!r}")
+    raise AssertionError(f"Did not receive {expected_type} within {max_events} events")
+
+
 async def create_direct(factory: async_sessionmaker) -> tuple[int, int, int, int]:
     async with factory() as session:
         user_a = await session.scalar(select(User).where(User.phone_number == PHONE_A))
@@ -1595,3 +1616,237 @@ async def create_contact_and_group_setup(
     async with factory() as session:
         session.add(Contact(owner_id=owner_id, contact_id=contact_id))
         await session.commit()
+
+
+def test_clear_direct_conversation_persists_per_user_and_keeps_new_messages(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a, user_b, _, conversation_id = asyncio.run(create_direct(factory))
+    with (
+        TestClient(app, raise_server_exceptions=False) as client_b,
+        TestClient(app, raise_server_exceptions=False) as client_c,
+    ):
+        auth_b = login(client_b, factory, PHONE_B)
+        auth_c = login(client_c, factory, PHONE_C)
+        headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        headers_c = {"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]}
+        path = f"/api/v1/conversations/{conversation_id}"
+
+        m1 = client_a.post(
+            f"{path}/messages",
+            headers=headers_a,
+            json={"client_message_id": str(uuid4()), "content": "Msg one"},
+        )
+        assert m1.status_code == 201
+        assert (
+            client_b.post(f"{path}/request/accept", headers=headers_b).status_code
+            == 200
+        )
+        m2 = client_b.post(
+            f"{path}/messages",
+            headers=headers_b,
+            json={"client_message_id": str(uuid4()), "content": "Msg two"},
+        )
+        m3 = client_b.post(
+            f"{path}/messages",
+            headers=headers_b,
+            json={"client_message_id": str(uuid4()), "content": "Msg three"},
+        )
+        assert m2.status_code == 201 and m3.status_code == 201
+
+        assert (
+            client_a.post(f"{path}/clear", headers={"Origin": ORIGIN}).status_code
+            == 403
+        )
+        assert (
+            client_a.post(
+                f"{path}/clear",
+                headers={
+                    "Origin": "https://untrusted.example",
+                    "X-CSRF-Token": auth_a["csrf_token"],
+                },
+            ).status_code
+            == 403
+        )
+        assert client_c.post(f"{path}/clear", headers=headers_c).status_code == 404
+
+        ticket_a = client_a.post("/api/v1/auth/ws-ticket", headers=headers_a).json()[
+            "ticket"
+        ]
+        ticket_b = client_b.post("/api/v1/auth/ws-ticket", headers=headers_b).json()[
+            "ticket"
+        ]
+        with (
+            client_a.websocket_connect("/ws", headers={"Origin": ORIGIN}) as ws_a,
+            client_b.websocket_connect("/ws", headers={"Origin": ORIGIN}) as ws_b,
+        ):
+            ws_a.send_json({"type": "auth", "ticket": ticket_a})
+            ws_b.send_json({"type": "auth", "ticket": ticket_b})
+            assert ws_a.receive_json() == {"type": "authenticated"}
+            assert ws_b.receive_json() == {"type": "authenticated"}
+
+            cleared = client_a.post(f"{path}/clear", headers=headers_a)
+            assert cleared.status_code == 200
+            assert cleared.headers["cache-control"] == "no-store"
+            assert cleared.json()["latest_message"] is None
+            assert cleared.json()["unread_count"] == 0
+            assert cleared.json()["cleared_through_message_id"] == m3.json()["id"]
+
+            ws_event = receive_expected_event(
+                ws_a,
+                "conversation.updated",
+                allowed_presence_user_ids={user_b},
+            )
+            assert ws_event == {
+                "type": "conversation.updated",
+                "data": {"conversation_id": conversation_id},
+            }
+
+            # New incoming message appears for user A while old messages stay hidden.
+            m4 = client_b.post(
+                f"{path}/messages",
+                headers=headers_b,
+                json={"client_message_id": str(uuid4()), "content": "After clear"},
+            )
+            assert m4.status_code == 201
+            ws_b_event = receive_expected_event(
+                ws_b,
+                "message.created",
+                allowed_presence_user_ids={user_a},
+            )
+            assert ws_b_event["data"]["id"] == m4.json()["id"]
+            ws_a_event = receive_expected_event(
+                ws_a,
+                "message.created",
+                allowed_presence_user_ids={user_b},
+            )
+            assert ws_a_event["data"]["id"] == m4.json()["id"]
+
+        # Repeated clear is safe and history/pagination stay bounded by watermark.
+        assert [
+            m["content"] for m in client_a.get(f"{path}/messages").json()["messages"]
+        ] == ["After clear"]
+        assert [
+            m["content"]
+            for m in client_a.get(f"{path}/messages?after_id=0").json()["messages"]
+        ] == ["After clear"]
+        assert (
+            client_a.get(f"{path}/messages?before_id={m4.json()['id']}").json()[
+                "messages"
+            ]
+            == []
+        )
+
+        convs_a = {c["id"]: c for c in client_a.get("/api/v1/conversations").json()}
+        assert conversation_id in convs_a
+        assert convs_a[conversation_id]["latest_message"] == "After clear"
+        assert convs_a[conversation_id]["unread_count"] == 1
+
+        # User B retains all 4 original messages and full preview.
+        msgs_b = [
+            m["content"] for m in client_b.get(f"{path}/messages").json()["messages"]
+        ]
+        assert msgs_b == ["Msg one", "Msg two", "Msg three", "After clear"]
+
+        # Clear again cleanly, then verify empty state persists and new sends work.
+        repeated = client_a.post(f"{path}/clear", headers=headers_a)
+        assert repeated.status_code == 200
+        assert repeated.json()["latest_message"] is None
+        assert repeated.json()["unread_count"] == 0
+        repeated_again = client_a.post(f"{path}/clear", headers=headers_a)
+        assert repeated_again.status_code == 200
+        assert client_a.get(f"{path}/messages").json()["messages"] == []
+
+        m5 = client_a.post(
+            f"{path}/messages",
+            headers=headers_a,
+            json={"client_message_id": str(uuid4()), "content": "Fresh start"},
+        )
+        assert m5.status_code == 201
+        assert [
+            m["content"] for m in client_a.get(f"{path}/messages").json()["messages"]
+        ] == ["Fresh start"]
+        assert user_a != user_b
+
+
+def test_clear_group_conversation_isolates_per_member_history(
+    messages_context,
+) -> None:
+    client_a, factory, _ = messages_context
+    auth_a = login(client_a, factory, PHONE_A)
+    user_a = auth_a["user"]["id"]
+    with (
+        TestClient(app, raise_server_exceptions=False) as client_b,
+        TestClient(app, raise_server_exceptions=False) as client_c,
+    ):
+        auth_b = login(client_b, factory, PHONE_B)
+        auth_c = login(client_c, factory, PHONE_C)
+        user_b = auth_b["user"]["id"]
+        user_c = auth_c["user"]["id"]
+        headers_a = {"Origin": ORIGIN, "X-CSRF-Token": auth_a["csrf_token"]}
+        headers_b = {"Origin": ORIGIN, "X-CSRF-Token": auth_b["csrf_token"]}
+        headers_c = {"Origin": ORIGIN, "X-CSRF-Token": auth_c["csrf_token"]}
+
+        asyncio.run(create_contact_and_group_setup(factory, user_a, user_b))
+        asyncio.run(create_contact_and_group_setup(factory, user_a, user_c))
+        group = client_a.post(
+            "/api/v1/conversations/groups",
+            headers=headers_a,
+            json={"name": "Clear Test Group", "member_ids": [user_b, user_c]},
+        )
+        assert group.status_code == 201
+        group_id = group.json()["id"]
+        path = f"/api/v1/conversations/{group_id}"
+
+        assert (
+            client_a.post(
+                f"{path}/messages",
+                headers=headers_a,
+                json={"client_message_id": str(uuid4()), "content": "Group one"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client_c.post(
+                f"{path}/messages",
+                headers=headers_c,
+                json={"client_message_id": str(uuid4()), "content": "Group two"},
+            ).status_code
+            == 201
+        )
+
+        cleared_b = client_b.post(f"{path}/clear", headers=headers_b)
+        assert cleared_b.status_code == 200
+        assert cleared_b.json()["latest_message"] is None
+        assert cleared_b.json()["unread_count"] == 0
+        assert client_b.get(f"{path}/messages").json()["messages"] == []
+
+        # A and C still retain full group history and previews.
+        assert [
+            m["content"] for m in client_a.get(f"{path}/messages").json()["messages"]
+        ] == ["Group one", "Group two"]
+        assert [
+            m["content"] for m in client_c.get(f"{path}/messages").json()["messages"]
+        ] == ["Group one", "Group two"]
+
+        # New message from C appears for B cleanly without restoring earlier messages.
+        assert (
+            client_c.post(
+                f"{path}/messages",
+                headers=headers_c,
+                json={"client_message_id": str(uuid4()), "content": "Group three"},
+            ).status_code
+            == 201
+        )
+        assert [
+            m["content"] for m in client_b.get(f"{path}/messages").json()["messages"]
+        ] == ["Group three"]
+        convs_b = {c["id"]: c for c in client_b.get("/api/v1/conversations").json()}
+        assert convs_b[group_id]["latest_message"] == "Group three"
+        assert convs_b[group_id]["unread_count"] == 1
+        assert [
+            m["content"] for m in client_a.get(f"{path}/messages").json()["messages"]
+        ] == ["Group one", "Group two", "Group three"]
