@@ -11,7 +11,14 @@ from pydantic import (
     model_validator,
 )
 
-AVATAR_PATHS = frozenset(f"/avatars/avatar-{number:02d}.svg" for number in range(1, 9))
+LEGACY_AVATAR_PATHS = frozenset(
+    f"/avatars/avatar-{number:02d}.svg" for number in range(1, 9)
+)
+PORTRAIT_AVATAR_PATHS = frozenset(
+    f"/avatars/avatar-{number:02d}.webp" for number in range(1, 25)
+)
+AVATAR_PATHS = LEGACY_AVATAR_PATHS | PORTRAIT_AVATAR_PATHS
+GROUP_AVATAR_PATHS = LEGACY_AVATAR_PATHS
 
 
 class ProfileUpdate(BaseModel):

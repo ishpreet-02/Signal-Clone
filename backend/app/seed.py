@@ -48,6 +48,7 @@ class DemoUserSpec:
     phone_number: str
     avatar_url: str
     last_seen_offset_minutes: int
+    legacy_avatar_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,23 +111,69 @@ class SeedSummary:
 
 
 DEMO_USERS: tuple[DemoUserSpec, ...] = (
-    DemoUserSpec("aarav", "Aarav Sharma", "+12025550101", "/avatars/avatar-01.svg", -6),
-    DemoUserSpec("riya", "Riya Kapoor", "+12025550102", "/avatars/avatar-02.svg", -2),
     DemoUserSpec(
-        "aditya", "Aditya Singh", "+12025550103", "/avatars/avatar-03.svg", -24
+        "aarav",
+        "Aarav Sharma",
+        "+12025550101",
+        "/avatars/avatar-01.webp",
+        -6,
+        "/avatars/avatar-01.svg",
     ),
     DemoUserSpec(
-        "simran", "Simran Kaur", "+12025550104", "/avatars/avatar-04.svg", -45
-    ),
-    DemoUserSpec("kabir", "Kabir Mehta", "+12025550105", "/avatars/avatar-05.svg", -18),
-    DemoUserSpec(
-        "ananya", "Ananya Verma", "+12025550106", "/avatars/avatar-06.svg", -95
-    ),
-    DemoUserSpec(
-        "arjun", "Arjun Malhotra", "+12025550107", "/avatars/avatar-07.svg", -140
+        "riya",
+        "Riya Kapoor",
+        "+12025550102",
+        "/avatars/avatar-02.webp",
+        -2,
+        "/avatars/avatar-02.svg",
     ),
     DemoUserSpec(
-        "meera", "Meera Joshi", "+12025550108", "/avatars/avatar-08.svg", -310
+        "aditya",
+        "Aditya Singh",
+        "+12025550103",
+        "/avatars/avatar-03.webp",
+        -24,
+        "/avatars/avatar-03.svg",
+    ),
+    DemoUserSpec(
+        "simran",
+        "Simran Kaur",
+        "+12025550104",
+        "/avatars/avatar-04.webp",
+        -45,
+        "/avatars/avatar-04.svg",
+    ),
+    DemoUserSpec(
+        "kabir",
+        "Kabir Mehta",
+        "+12025550105",
+        "/avatars/avatar-05.webp",
+        -18,
+        "/avatars/avatar-05.svg",
+    ),
+    DemoUserSpec(
+        "ananya",
+        "Ananya Verma",
+        "+12025550106",
+        "/avatars/avatar-06.webp",
+        -95,
+        "/avatars/avatar-06.svg",
+    ),
+    DemoUserSpec(
+        "arjun",
+        "Arjun Malhotra",
+        "+12025550107",
+        "/avatars/avatar-07.webp",
+        -140,
+        "/avatars/avatar-07.svg",
+    ),
+    DemoUserSpec(
+        "meera",
+        "Meera Joshi",
+        "+12025550108",
+        "/avatars/avatar-08.webp",
+        -310,
+        "/avatars/avatar-08.svg",
     ),
 )
 
@@ -1042,7 +1089,10 @@ async def _seed_users(
         existing = by_phone.get(spec.phone_number)
         if existing is not None:
             if existing.display_name is None:
-                if existing.avatar_url not in (None, spec.avatar_url):
+                allowed_incomplete = {None, spec.avatar_url}
+                if spec.legacy_avatar_url is not None:
+                    allowed_incomplete.add(spec.legacy_avatar_url)
+                if existing.avatar_url not in allowed_incomplete:
                     raise SeedConflictError(
                         f"Incomplete user for {spec.phone_number} has unexpected "
                         f"avatar {existing.avatar_url!r}; refusing to overwrite."
@@ -1065,6 +1115,13 @@ async def _seed_users(
                 continue
 
             if (
+                existing.display_name == spec.display_name
+                and spec.legacy_avatar_url is not None
+                and existing.avatar_url == spec.legacy_avatar_url
+            ):
+                existing.avatar_url = spec.avatar_url
+                existing.updated_at = base_time
+            elif (
                 existing.display_name != spec.display_name
                 or existing.avatar_url != spec.avatar_url
             ):

@@ -10,7 +10,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.features.users.schemas import AVATAR_PATHS
+from app.features.users.schemas import GROUP_AVATAR_PATHS
 
 
 class DirectConversationCreate(BaseModel):
@@ -42,7 +42,7 @@ class GroupConversationCreate(BaseModel):
     @field_validator("avatar_url")
     @classmethod
     def valid_avatar(cls, value: str | None) -> str | None:
-        if value is not None and value not in AVATAR_PATHS:
+        if value is not None and value not in GROUP_AVATAR_PATHS:
             raise ValueError("Unsupported group avatar.")
         return value
 
@@ -88,7 +88,7 @@ class GroupNameUpdate(BaseModel):
     @field_validator("avatar_url")
     @classmethod
     def valid_avatar(cls, value: str | None) -> str | None:
-        if value is not None and value not in AVATAR_PATHS:
+        if value is not None and value not in GROUP_AVATAR_PATHS:
             raise ValueError("Unsupported group avatar.")
         return value
 

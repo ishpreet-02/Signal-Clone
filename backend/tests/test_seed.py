@@ -274,7 +274,7 @@ def test_seed_completes_and_reuses_incomplete_demo_account(migrated_seed_db) -> 
             assert aditya is not None
             assert aditya.id == existing_id
             assert aditya.display_name == "Aditya Singh"
-            assert aditya.avatar_url == "/avatars/avatar-03.svg"
+            assert aditya.avatar_url == "/avatars/avatar-03.webp"
             assert aditya.created_at == original_created_at
             assert await session.scalar(select(func.count(Session.id))) == 1
             assert await session.scalar(select(func.count(OTPChallenge.id))) == 1
@@ -329,6 +329,34 @@ def test_seed_rejects_incomplete_demo_account_with_existing_contacts(
             assert await session.scalar(select(func.count(Message.id))) == 0
 
     asyncio.run(verify_rolled_back())
+
+
+def test_seed_upgrades_legacy_svg_demo_avatars_in_place(migrated_seed_db) -> None:
+    _, factory = migrated_seed_db
+
+    async def insert_legacy_demo_user() -> int:
+        async with factory() as session:
+            user = User(
+                phone_number="+12025550101",
+                display_name="Aarav Sharma",
+                avatar_url="/avatars/avatar-01.svg",
+            )
+            session.add(user)
+            await session.commit()
+            return user.id
+
+    user_id = asyncio.run(insert_legacy_demo_user())
+    result = asyncio.run(seed_database(factory))
+    assert result.users.reused == 1
+    assert result.users.inserted == len(DEMO_USERS) - 1
+
+    async def verify() -> None:
+        async with factory() as session:
+            aarav = await session.get(User, user_id)
+            assert aarav is not None
+            assert aarav.avatar_url == "/avatars/avatar-01.webp"
+
+    asyncio.run(verify())
 
 
 def test_seeded_demo_accounts_login_and_view_conversations(migrated_seed_db) -> None:
