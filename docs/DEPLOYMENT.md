@@ -6,7 +6,12 @@ This document details the production deployment configuration for **Signal Clone
 - **Backend:** Railway (`backend/` root directory, FastAPI + single-worker Uvicorn + WebSockets)
 - **Database:** SQLite persisted on a Railway volume mounted at `/data` (`sqlite+aiosqlite:////data/signal.db`)
 
-> **Important:** No hosting resources have been provisioned yet and no live deployment URLs are hardcoded in this repository. Follow the steps in order below to resolve the origin configuration cleanly without disabling CSRF or origin protections.
+> **Live Deployment & Repository:**
+> - **Live Application (Vercel):** https://signal-reimagined.vercel.app/
+> - **Backend API & WebSocket Service (Railway):** https://signal-clone-production-1cd3475a.up.railway.app
+> - **GitHub Repository:** https://github.com/ishpreet-02/Signal-Clone
+
+> **Important:** The ordered instructions below document the Railway + Vercel production architecture and how origins, secrets, and persistent `/data` storage are configured cleanly without weakening CSRF or origin protections.
 
 ---
 
@@ -43,12 +48,14 @@ Variables defined in `backend/app/core/config.py`:
 | `JWT_EXPIRE_MINUTES` | Railway | `10080` | Auth session & cookie lifetime (7 days) | No | Yes |
 | `AUTH_COOKIE_NAME` | Railway | `signal_session` | HttpOnly auth cookie name forwarded by Next.js proxy | No | Yes |
 | `AUTH_COOKIE_SECURE` | Railway | `true` | Requires `Secure` cookie attribute over HTTPS (mandatory when `APP_ENV=production`) | No | Yes |
-| `TRUSTED_ORIGINS` | Railway | `["https://YOUR-VERCEL-DOMAIN"]` | Exact JSON array of allowed origins for REST mutations and WebSocket upgrades (no `*` wildcards) | No | Yes |
+| `TRUSTED_ORIGINS` | Railway | `["https://signal-reimagined.vercel.app"]` *(or `["https://YOUR-VERCEL-DOMAIN"]`)* | Exact JSON array of allowed origins for REST mutations and WebSocket upgrades (no `*` wildcards) | No | Yes |
 | `MOCK_OTP` | Railway | `123456` | Fixed 6-digit demo OTP accepted by mock verification (`^\d{6}$`) | No | Yes |
 | `OTP_EXPIRE_MINUTES` | Railway | `5` | OTP challenge expiry window in minutes | No | Yes |
 | `OTP_MAX_ATTEMPTS` | Railway | `5` | Maximum wrong OTP attempts per challenge | No | Yes |
 | `OTP_RESEND_COOLDOWN_SECONDS` | Railway | `30` | Cooldown between OTP requests for the same number | No | Yes |
 | `OTP_MAX_REQUESTS_PER_HOUR` | Railway | `10` | Per-phone hourly OTP request cap | No | Yes |
+| `UPLOAD_DIR` | Railway | `/data/uploads` | Persistent attachment storage directory inside the `/data` Railway volume | No | Yes |
+| `MAX_ATTACHMENT_BYTES` | Railway | `10485760` | Maximum server-enforced attachment size (`10 MB`) | No | Yes |
 
 *(Railway also injects `PORT` automatically at runtime; `backend/app/start.py` binds Uvicorn to `0.0.0.0:$PORT`.)*
 
@@ -58,8 +65,9 @@ Variables defined in `frontend/src/app/api/v1/[...path]/route.ts` and `frontend/
 
 | Variable | Platform | Required Production Value / Example | Purpose | Secret | Redeploy Required |
 | --- | --- | --- | --- | --- | --- |
-| `BACKEND_API_URL` | Vercel *(Server-only)* | `https://YOUR-RAILWAY-DOMAIN` | Upstream FastAPI origin used by Next.js `/api/v1/[...path]` proxy (must be `https://` with no path, query, or trailing route) | No *(not browser-exposed)* | Yes |
-| `NEXT_PUBLIC_BACKEND_WS_URL` | Vercel *(Browser-exposed)* | `wss://YOUR-RAILWAY-DOMAIN/ws` | Direct WSS WebSocket endpoint used by client components (`wss://` required when `NODE_ENV=production`) | No | Yes |
+| `BACKEND_API_URL` | Vercel *(Server-only)* | `https://signal-clone-production-1cd3475a.up.railway.app` | Upstream FastAPI origin used by Next.js `/api/v1/[...path]` proxy (must be `https://` with no path, query, or trailing route) | No *(not browser-exposed)* | Yes |
+| `NEXT_PUBLIC_BACKEND_WS_URL` | Vercel *(Browser-exposed)* | `wss://signal-clone-production-1cd3475a.up.railway.app/ws` | Direct WSS WebSocket endpoint used by client components (`wss://` required when `NODE_ENV=production`) | No | Yes |
+| `NEXT_PUBLIC_BACKEND_API_URL` | Vercel *(Browser-exposed, optional)* | `https://signal-clone-production-1cd3475a.up.railway.app` | Direct HTTPS backend origin for 10 MB ticketed attachment uploads/downloads (automatically derived from `NEXT_PUBLIC_BACKEND_WS_URL` if unset) | No | Yes |
 
 Never expose `JWT_SECRET_KEY`, `CSRF_SECRET_KEY`, or `BACKEND_API_URL` via `NEXT_PUBLIC_*` variables.
 
@@ -87,7 +95,7 @@ Because Vercel needs the Railway domain (`BACKEND_API_URL`, `NEXT_PUBLIC_BACKEND
    - Temporarily set `TRUSTED_ORIGINS=["http://localhost:3000"]` (you will replace this with the Vercel origin in Step D).
 6. Under **Settings -> Networking -> Public Networking**, click **Generate Domain** and note your `YOUR-RAILWAY-DOMAIN` (e.g. `signal-clone-api-production.up.railway.app`).
 7. Trigger/watch the deployment logs to verify:
-   - `alembic upgrade head` completes up to `0004_group_avatar`.
+   - `alembic upgrade head` completes up to `0007_message_attachments`.
    - Uvicorn starts with 1 worker on `0.0.0.0:$PORT`.
 8. Verify the backend health endpoint in a browser or terminal:
    ```cmd

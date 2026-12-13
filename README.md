@@ -2,6 +2,11 @@
 
 A Signal-inspired, full-stack real-time messaging web application built with Next.js, TypeScript, FastAPI, WebSockets, and SQLite/Async SQLAlchemy for the Scaler AI Labs SDE Fullstack assignment.
 
+> **Links:**
+> - **Live Application (Frontend — Vercel):** https://signal-reimagined.vercel.app/
+> - **Backend API & WebSockets (Railway):** https://signal-clone-production-1cd3475a.up.railway.app
+> - **GitHub Repository:** https://github.com/ishpreet-02/Signal-Clone
+
 > **Educational Project Notice:** This application is an independent educational clone inspired by Signal's website and Signal Desktop interface. It is **not** the official Signal application, is not affiliated with Signal or the Signal Foundation, uses mock OTP authentication, and does **not** implement Signal Protocol end-to-end encryption.
 
 ---
@@ -45,16 +50,20 @@ All frontend and backend application code was implemented independently for this
   - Combined phone-number registration and login flow (`/login` -> `/verify` -> `/setup-profile` or `/chats`).
   - Mock OTP verification (`123456` by default) with cooldowns, hourly rate limits, attempt limits, and expiration tracking.
   - Persistent database-backed sessions (`sessions` table) paired with HttpOnly `HS256` JWT cookies, session revocation on logout, and HMAC-SHA256 CSRF validation.
-- **Profile & Account Management:**
+- **Profile, Account & Theme Management:**
   - Initial profile setup (`/setup-profile`) and settings editing (`/settings` or in-app `SettingsModal`).
   - Display name updates (`1–100` trimmed characters), 8 SVG avatar choices (`/avatars/avatar-01.svg`–`/avatars/avatar-08.svg`), and confirmed sign-out.
+  - Permanent account deletion (`POST /api/v1/users/me/delete-challenge`, `DELETE /api/v1/users/me`) requiring CSRF, exact `Origin`, `"DELETE"` confirmation, and mock-OTP verification: revokes all active sessions, invalidates tickets and WebSockets, deletes contacts, deterministically promotes the earliest active group member when deleting the sole admin, and anonymizes the user row (`Deleted account` tombstone) while preserving shared conversation histories.
+  - Functional **Dark Mode** (`Light`, `Dark`, `System default`) via `ThemeProvider` and `[data-theme="dark"]` CSS tokens persisted in `localStorage` (`signal_theme`) with zero-flash root initialization.
 - **Contacts & Direct Messaging:**
   - Exact international phone number search (`GET /api/v1/users/search`), directional saved contacts (`contacts`), and sidebar conversation filtering.
   - Canonical `min:max` direct conversation creation/reuse (`POST /api/v1/conversations/direct`).
   - Incoming message requests (`pending` / `accepted` / `blocked`) with `Accept`, `Block`, and blocker-only `Unblock` workflows (restoring prior `accepted` vs `pending` state cleanly), request cards (`Name not verified` badge), and read-receipt suppression until acceptance.
   - Persistent per-user `Clear conversation` (`POST /api/v1/conversations/{id}/clear`) backed by `conversation_members.cleared_through_message_id`, hiding prior history/previews/unread counts only for the clearing member without deleting shared messages or altering other participants' histories or receipts.
-- **Real-Time Messaging, Receipts, Presence & Unread State:**
+- **Real-Time Messaging, Emojis, Attachments, Receipts, Presence & Unread State:**
   - Durable message persistence via REST (`POST /api/v1/conversations/{id}/messages`) with client-generated UUIDv4 `client_message_id` idempotency.
+  - Built-in searchable, categorized **emoji picker** (`emoji-picker.tsx`) inserting directly at the composer cursor with emoji+text SQLite and WebSocket persistence.
+  - **Photo & file attachments** up to **10 MB** (`JPEG`, `PNG`, `WebP`, `GIF`, `PDF`, `TXT`, `DOCX`, `XLSX`, `PPTX`) using single-use upload/download tickets over same-origin CSRF-protected APIs, direct-to-backend binary upload/download (`POST /conversations/{id}/attachments`, `GET /attachments/{id}/content`), magic-byte/OOXML/UTF-8 validation, opaque storage keys under `UPLOAD_DIR` (`/data/uploads` in Railway), image lightbox previews, and safe document downloads.
   - Post-commit WebSocket broadcasting (`message.created`, `conversation.updated`, `receipt.updated`, `typing.updated`, `presence.updated`).
   - Per-recipient `sent` / `delivered` / `read` receipts, server-derived unread counts, activity-based conversation sorting, throttled typing indicators, online/last-seen presence, and `after_id` catch-up sync after WebSocket reconnects.
 - **Groups & Administration:**
@@ -67,9 +76,9 @@ All frontend and backend application code was implemented independently for this
 - **Voice & Video Calls:** Navigation rail dialog and direct/group header call buttons open Coming Soon dialogs; no WebRTC or media capture is implemented.
 - **Stories:** Navigation rail button opens a Coming Soon placeholder dialog; no story creation or expiration is implemented.
 - **Linked Devices:** Rail icon and Settings category display an unavailable placeholder state; no pairing QR code or multi-device sync is implemented.
-- **Privacy, Notifications & Appearance Settings:** Read receipts/typing toggles in Settings and notification toggles are presentation-only previews; Dark mode and chat wallpaper are marked Coming Soon (light mode is active). Blocked contacts in Privacy reflects authoritative backend blocked conversations.
+- **Privacy & Notifications Settings:** Read receipts/typing toggles in Settings and notification toggles are presentation-only previews; Chat color & wallpaper is marked Coming Soon (Light, Dark, and System themes are implemented). Blocked contacts in Privacy reflects authoritative backend blocked conversations.
 - **Simulated Security Disclosure:** Safety-number/encryption notices clearly state that Signal Protocol end-to-end encryption is not implemented.
-- **Deferred Optional Features:** File/image attachments, emoji reactions, quoted replies, disappearing messages, functional dark mode, and advanced keyboard shortcuts remain deferred.
+- **Deferred Optional Features:** Emoji reactions, quoted replies, disappearing messages, and advanced keyboard shortcuts remain deferred.
 
 ---
 
@@ -127,7 +136,7 @@ flowchart LR
 Signal-Clone/
 ├── backend/
 │   ├── alembic/
-│   │   ├── versions/                  # Revisions 0001 through 0005
+│   │   ├── versions/                  # Revisions 0001 through 0007
 │   │   └── env.py                     # Async Alembic runner with SQLite FK safety checks
 │   ├── app/
 │   │   ├── core/                      # Settings (config.py), JWT/HMAC security, UTC helpers
@@ -259,6 +268,8 @@ Defined in `backend/app/core/config.py` and `backend/.env.example`:
 | `JWT_EXPIRE_MINUTES` | Server-only | Optional | `10080` (7 days) | Session/cookie lifetime in minutes |
 | `AUTH_COOKIE_NAME` | Server-only | Optional | `signal_session` | HttpOnly auth cookie name |
 | `AUTH_COOKIE_SECURE` | Server-only | Optional | `false` | Set `true` over HTTPS in production |
+| `UPLOAD_DIR` | Server-only | Optional | `uploads` (`backend/uploads` locally; `/data/uploads` in prod) | Directory for opaque persistent attachment files (relative paths resolve under `backend/`) |
+| `MAX_ATTACHMENT_BYTES` | Server-only | Optional | `10485760` (`10 MB`) | Server-enforced per-attachment size cap in bytes |
 
 ### Frontend (`frontend/.env.local`)
 
@@ -268,6 +279,7 @@ Defined in `frontend/.env.example`:
 | --- | --- | --- | --- | --- |
 | `BACKEND_API_URL` | Server-only (Route Handler) | **Required** | `http://127.0.0.1:8000` | Upstream FastAPI origin used by `/api/v1/[...path]` proxy (requires `https:` when `NODE_ENV=production`) |
 | `NEXT_PUBLIC_BACKEND_WS_URL` | Browser-exposed | **Required** | `ws://127.0.0.1:8000/ws` | Direct WebSocket endpoint opened by client components (`wss://...` in HTTPS deployments) |
+| `NEXT_PUBLIC_BACKEND_API_URL` | Browser-exposed | Optional | `http://127.0.0.1:8000` (`https://...` in prod) | Direct FastAPI origin for 10 MB ticketed attachments (derived from `NEXT_PUBLIC_BACKEND_WS_URL` if unset) |
 
 ---
 
@@ -309,7 +321,7 @@ Running `python -m app.seed` inserts **8 demo users** (no active sessions or OTP
 
 ## 9. Database Schema & ER Diagram
 
-All 8 tables are managed through Alembic (`0001_core_schema` -> `0002_message_request_state` -> `0003_message_request_accepted_at` -> `0004_group_avatar` -> `0005_conversation_clear_watermark`) and enforced with SQLite `PRAGMA foreign_keys = ON`.
+All 9 tables are managed through Alembic (`0001_core_schema` -> `0002_message_request_state` -> `0003_message_request_accepted_at` -> `0004_group_avatar` -> `0005_conversation_clear_watermark` -> `0006_account_deletion` -> `0007_message_attachments`) and enforced with SQLite `PRAGMA foreign_keys = ON`.
 
 ```mermaid
 erDiagram
@@ -322,6 +334,7 @@ erDiagram
     conversations ||--o{ conversation_members : "contains"
     conversations ||--o{ messages : "stores"
     users ||--o{ messages : "sends"
+    messages ||--o| attachments : "attaches"
     messages ||--o{ message_receipts : "tracks"
     users ||--o{ message_receipts : "recipient"
 
@@ -331,6 +344,7 @@ erDiagram
         VARCHAR_100 display_name "NULLABLE"
         VARCHAR_500 avatar_url "NULLABLE"
         DATETIME last_seen_at "NULLABLE"
+        DATETIME deleted_at "NULLABLE (0006)"
         DATETIME created_at "NOT NULL"
         DATETIME updated_at "NOT NULL"
     }
@@ -389,9 +403,21 @@ erDiagram
         INTEGER conversation_id FK "NOT NULL, CASCADE, IX(conv,id)"
         INTEGER sender_id FK "NOT NULL, CASCADE, UQ(sender,client_msg_id)"
         UUID client_message_id "NOT NULL, UQ(sender,client_msg_id)"
-        TEXT content "CHECK(1..10000 trimmed chars)"
+        TEXT content "CHECK(0..10000 with attachment else 1..10000)"
+        BOOLEAN has_attachment "NOT NULL (0007)"
         DATETIME created_at "NOT NULL"
         DATETIME edited_at "NULLABLE"
+    }
+
+    attachments {
+        INTEGER id PK
+        INTEGER message_id FK "NOT NULL, CASCADE, UQ"
+        VARCHAR_255 original_filename "NOT NULL"
+        VARCHAR_128 storage_key UK "NOT NULL"
+        VARCHAR_128 content_type "NOT NULL"
+        INTEGER size_bytes "NOT NULL, CHECK > 0"
+        BOOLEAN is_image "NOT NULL"
+        DATETIME created_at "NOT NULL"
     }
 
     message_receipts {
@@ -415,6 +441,8 @@ erDiagram
 - **Message-Request State (`0002`–`0003`):** First direct contact checks whether the recipient already saved the sender (`accepted` vs `pending`), records `message_requester_id`, `message_request_blocked_by_id`, and `message_request_accepted_at`, and restricts replies/read receipts while `pending` or `blocked`.
 - **Group History Visibility:** Group message queries filter `Message.created_at >= ConversationMember.joined_at`, ensuring added or re-added members do not retroactively read prior group messages or trigger historical unread counts.
 - **Per-User Clear Watermark (`0005`):** `conversation_members.cleared_through_message_id` stores an atomic integer message-ID boundary per participant so clearing a direct or group chat hides older messages, previews, and unread counts only for that member while preserving shared messages, contacts, and new post-clear activity.
+- **Account Deletion Tombstone (`0006`):** Deleting an account revokes all sessions, clears contacts, transfers sole-admin ownership deterministically to the earliest-joined active group member, releases the phone number (`del:<id>`), sets `deleted_at`, and clears personal profile fields while preserving shared histories under `"Deleted account"`.
+- **Attachment Metadata & Storage (`0007`):** `attachments` pairs `1:1` with `messages` (`has_attachment = 1` permits caption-free attachments) while actual file bytes live under `UPLOAD_DIR` (`/data/uploads`) using opaque UUID keys retrieved only via single-use authorized tickets.
 
 ---
 
@@ -432,6 +460,8 @@ All REST API endpoints are served by FastAPI under `/api/v1` (except `/health`) 
 | **Auth** | `POST /api/v1/auth/logout` | Revoke DB `Session` (`revoked_at`) & delete auth cookie (`204`) | Auth cookie + Origin + `X-CSRF-Token` |
 | **Users** | `GET /api/v1/users/me` | Fetch authenticated user's profile | Auth cookie |
 | **Users** | `PATCH /api/v1/users/me` | Update `display_name` / `avatar_url` | Auth cookie + Origin + `X-CSRF-Token` |
+| **Users** | `POST /api/v1/users/me/delete-challenge` | Issue mock-OTP challenge for account deletion reauth | Auth cookie + Origin + `X-CSRF-Token` |
+| **Users** | `DELETE /api/v1/users/me` | Permanently tombstone account, revoke sessions/WS, transfer group admin (`204`) | Auth cookie + Origin + `X-CSRF-Token` + `"DELETE"` + OTP |
 | **Contacts** | `GET /api/v1/contacts` | List saved contacts (optional `?search=`) | Auth cookie |
 | **Contacts** | `GET /api/v1/users/search` | Look up user by exact international `?phone_number=` | Auth cookie |
 | **Contacts** | `POST /api/v1/contacts` | Save another registered user to contacts | Auth cookie + Origin + `X-CSRF-Token` |
@@ -449,6 +479,10 @@ All REST API endpoints are served by FastAPI under `/api/v1` (except `/health`) 
 | **Groups** | `POST /api/v1/conversations/{conversation_id}/leave` | Leave group (`204`; blocks sole admin leaving with other active members) | Auth cookie + Origin + `X-CSRF-Token` + active group membership |
 | **Messages** | `GET /api/v1/conversations/{conversation_id}/messages` | Paginated chronological history (`?before_id=`, `?after_id=`, `?limit=1..100`) | Auth cookie + active membership (+ group `joined_at` filter) |
 | **Messages** | `POST /api/v1/conversations/{conversation_id}/messages` | Persist message with `client_message_id` idempotency (`201`) | Auth cookie + Origin + `X-CSRF-Token` + membership/request state |
+| **Attachments** | `POST /api/v1/conversations/{conversation_id}/attachments/ticket` | Issue 60s single-use direct upload ticket (size <= `10 MB`) | Auth cookie + Origin + `X-CSRF-Token` + membership/request state |
+| **Attachments** | `POST /api/v1/conversations/{conversation_id}/attachments` | Direct-to-backend binary upload (`X-Upload-Ticket`, magic-byte validated, `201`) | Exact `Origin` + single-use upload ticket + active session |
+| **Attachments** | `POST /api/v1/attachments/{attachment_id}/ticket` | Issue 30s single-use download/preview ticket | Auth cookie + Origin + `X-CSRF-Token` + history access (`joined_at`/clear bounds) |
+| **Attachments** | `GET /api/v1/attachments/{attachment_id}/content` | Stream image (`inline`) or document (`attachment`) with `nosniff` | Single-use `?ticket=` or Auth cookie + history access |
 | **Receipts** | `POST /api/v1/conversations/{conversation_id}/receipts` | Acknowledge `delivered` or `read` for up to 100 `message_ids` | Auth cookie + Origin + `X-CSRF-Token` + request state |
 
 ---
@@ -524,11 +558,11 @@ node --test tests/*.test.mjs
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| **Full backend pytest suite** | **117 passed baseline** *(re-run pending after `0005` clear tests)* | Baseline `117 passed, 0 failed` (`34.75s`) prior to adding `0005_conversation_clear_watermark`, `test_upgrade_from_0004_to_0005_preserves_existing_data`, and 2 clear-conversation regression tests in `tests/test_messages.py` |
-| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (61 Python files) |
-| **Alembic upgrade & schema check** | **Passed at `0004_group_avatar` baseline** *(pending `0005` verification)* | `alembic upgrade head` & `alembic check` awaiting user execution for `0005_conversation_clear_watermark` |
-| **Frontend Checks** | **Passed** | `npm run lint`, `npx tsc --noEmit`, `npm run build` (`10/10` pages), and `17/17` proxy tests in `tests/api-proxy.test.mjs` |
-| **Manual Multi-Browser & Hosted Acceptance** | **Awaiting verification** | Live browser acceptance testing of dropdown UI and persistent per-user clear conversation |
+| **Targeted backend pytest (Phase 10)** | **12 passed, 0 failed** (`8.90s`) | Verified `test_migrations.py` (`7/7`), `test_account_deletion.py` (`3/3`), and `test_attachments.py` (`2/2`); full `pytest -q` suite (incl. 120 prior tests + 5 new Phase 10 tests) awaiting user execution |
+| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (66 Python files) |
+| **Alembic upgrade, check, seed & downgrade** | **Passed** (`0007_message_attachments`) | Verified `0001 -> 0007 -> alembic check -> python -m app.seed -> downgrade 0001 -> upgrade head -> alembic check` against isolated temporary SQLite database |
+| **Frontend Checks** | **Passed** | `node --test tests/*.test.mjs` (**21/21** passed), `npm run lint` (0 errors, 0 warnings), `npx tsc --noEmit`, and `npm run build` (`10/10` pages) |
+| **Hosted Redeploy & Multi-Browser Acceptance** | **Awaiting user execution** | Push Phase 10 commits to GitHub (`UPLOAD_DIR=/data/uploads` on Railway) and run live browser walkthrough |
 
 ---
 
@@ -536,22 +570,26 @@ node --test tests/*.test.mjs
 
 1. **Mock OTP Authentication:** Verification uses a fixed configurable code (`MOCK_OTP=123456`); no SMS gateway or carrier verification is present.
 2. **Simulated Encryption:** Messages are stored as plain text in SQLite so server-side history, previews, and unread queries work; Signal Protocol end-to-end encryption and cryptographic safety numbers are not implemented.
-3. **Mandatory Placeholders:** Voice/video calls, Stories, Linked Devices, read/typing/notification toggles, Change Phone Number, Delete Account, and Dark Mode are placeholder/Coming Soon features.
-4. **Deferred Optional Features:** Media/file attachments, reactions, quoted replies, disappearing messages, functional dark mode, and advanced keyboard shortcuts are deferred.
-5. **Single-Worker WebSocket State:** `ConnectionManager` and `TicketStore` are in-memory; running multiple Uvicorn workers or horizontally scaled backend containers without sticky external state would split real-time broadcasts and ticket lookups.
-6. **SQLite Persistence Requirements:** Production deployment requires persistent disk storage for `signal.db` (and its WAL `-wal`/`-shm` sidecar files), not ephemeral serverless storage.
-7. **Group Membership History Policy:** Added or re-added group members can only read messages created at or after their active `joined_at` timestamp; sole admins must remove other members before leaving because admin transfer is out of scope.
+3. **Mandatory Placeholders:** Voice/video calls, Stories, Linked Devices, read/typing/notification toggles, and Change Phone Number remain placeholder/Coming Soon features.
+4. **Deferred Optional Features:** Emoji reactions, quoted replies, disappearing messages, and advanced keyboard shortcuts are deferred.
+5. **Single-Worker WebSocket & Ticket State:** `ConnectionManager`, `TicketStore`, and `AttachmentTicketStore` are in-memory; running multiple Uvicorn workers or horizontally scaled backend containers without sticky external state would split real-time broadcasts and ticket lookups.
+6. **Persistent Volume & Attachment Cap:** SQLite `signal.db` (`-wal`/`-shm`) and `UPLOAD_DIR` (`/data/uploads`) must reside on persistent disk storage, not ephemeral serverless directories. Direct ticketed uploads enforce a `10 MB` (`MAX_ATTACHMENT_BYTES=10485760`) server limit while bypassing Vercel's `4.5 MB` proxy body limit.
+7. **Group Membership & Account Deletion Policy:** Added or re-added group members can only read messages created at or after their active `joined_at` timestamp; sole admins must remove other members before regular `leave_group`, whereas `DELETE /api/v1/users/me` automatically promotes the earliest-joined active member (`ORDER BY joined_at ASC, user_id ASC`) to keep remaining groups manageable and preserves shared histories under `"Deleted account"`.
 
 ---
 
 ## 15. Deployment
 
-Production deployment is configured for **Vercel (frontend)** and **Railway (backend + persistent SQLite `/data` volume)** *(live hosting rollout pending user deployment; no live URL exists yet)*.
+Production deployment runs on **Vercel (frontend)** and **Railway (backend + persistent SQLite `/data` volume)**:
+
+- **Live Application (Frontend):** https://signal-reimagined.vercel.app/
+- **Backend Service:** https://signal-clone-production-1cd3475a.up.railway.app
+- **GitHub Repository:** https://github.com/ishpreet-02/Signal-Clone
 
 See the complete step-by-step instructions, environment-variable checklist, secret generation commands, and ordered domain-binding procedure in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-Summary requirements enforced in the repository:
+Summary configuration enforced in the repository:
 
-- **Frontend Hosting (Vercel, root `frontend/`):** HTTPS origin with `BACKEND_API_URL` (`https://<railway-domain>`) and `NEXT_PUBLIC_BACKEND_WS_URL` (`wss://<railway-domain>/ws`).
-- **Backend Hosting (Railway, root `backend/`):** Python `3.13` (`backend/.python-version`), persistent volume mounted at `/data` (`DATABASE_URL=sqlite+aiosqlite:////data/signal.db`), Railway configuration at `/backend/railway.toml` with startup entrypoint `python -m app.start` running `alembic upgrade head` before binding single-worker Uvicorn (`--workers 1`) to `0.0.0.0:$PORT`, healthcheck at `/health`, `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, strong distinct 32+ byte `JWT_SECRET_KEY` and `CSRF_SECRET_KEY`, and exact `TRUSTED_ORIGINS`.
-- **One-Time Initial Seed:** After the initial healthy Railway deploy, open a shell inside the deployed container with `railway ssh` and run `python -m app.seed` against the `/data` volume (`railway run` executes locally and must **not** be used to seed the remote persistent database).
+- **Frontend Hosting (Vercel, root `frontend/`):** HTTPS origin with `BACKEND_API_URL` (`https://signal-clone-production-1cd3475a.up.railway.app`), `NEXT_PUBLIC_BACKEND_WS_URL` (`wss://signal-clone-production-1cd3475a.up.railway.app/ws`), and optional `NEXT_PUBLIC_BACKEND_API_URL` (falls back cleanly to `NEXT_PUBLIC_BACKEND_WS_URL` origin conversion when unset).
+- **Backend Hosting (Railway, root `backend/`):** Python `3.13` (`backend/.python-version`), persistent volume mounted at `/data` (`DATABASE_URL=sqlite+aiosqlite:////data/signal.db`, `UPLOAD_DIR=/data/uploads`, `MAX_ATTACHMENT_BYTES=10485760`), Railway configuration at `/backend/railway.toml` with startup entrypoint `python -m app.start` running `alembic upgrade head` (to `0007_message_attachments`) before binding single-worker Uvicorn (`--workers 1`) to `0.0.0.0:$PORT`, healthcheck at `/health`, `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, strong distinct 32+ byte `JWT_SECRET_KEY` and `CSRF_SECRET_KEY`, and `TRUSTED_ORIGINS=["https://signal-reimagined.vercel.app"]`.
+- **One-Time Initial Seed:** After the initial healthy Railway deploy, open a shell inside the deployed container with `railway ssh` and run `python -m app.seed` against the `/data` volume (`railway run` executes locally and must **not** be used to seed the remote persistent database). *(Do not reseed or reset an existing populated production database; push local Phase 10 updates and run `pytest -q` before final evaluation.)*

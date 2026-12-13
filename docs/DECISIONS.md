@@ -76,6 +76,30 @@ is selected. Deployment must account for SQLite filesystem and WAL compatibility
 - Mandatory delivery includes final testing, deployment, and README documentation
   of setup, stack, architecture, schema, assumptions, mock OTP, simulated
   encryption, and placeholders, plus a proper database ER diagram.
-- Defer attachments, reactions, quoted replies, disappearing messages, dark mode,
-  responsive design refinement, and keyboard shortcuts until mandatory features
-  and deployment are complete. Basic desktop/mobile browser support remains required.
+- Phase 10 enhancements (approved post-deployment):
+  - **Branding metadata (10A):** Browser tab uses title `Signal` and Signal-inspired
+    blue/white icon (`frontend/src/app/icon.svg`), while retaining project
+    educational/non-affiliation disclosures in About and README.
+  - **Emoji picker (10B):** Built-in curated zero-dependency category/search emoji
+    picker in the composer (`emoji-picker.tsx`) preserving cursor selection and
+    SQLite/WebSocket delivery with no extra database tables.
+  - **Account deletion tombstone (10C):** `DELETE /api/v1/users/me` requires CSRF,
+    trusted origin, `"DELETE"` text confirmation, and mock-OTP challenge verification.
+    Because `messages.sender_id` is non-nullable and shared histories must remain
+    intact, the user record is tombstoned (`deleted_at` via `0006_account_deletion`,
+    `phone_number = f"del:{user_id}"`, `display_name = "Deleted account"`, `avatar_url = None`),
+    all sessions/WS tickets/sockets and contacts are revoked/removed immediately, and
+    groups where the deleting user was sole active admin deterministically promote the
+    earliest-joined active member (`ORDER BY joined_at ASC, user_id ASC`).
+  - **Dark mode (10D):** Root `[data-theme="dark"]` CSS tokens driven by `ThemeProvider`
+    (`Light`, `Dark`, `System default`) using non-sensitive `localStorage` (`signal_theme`)
+    and a pre-paint `<head>` script to prevent theme flash or hydration mismatch.
+  - **Persistent attachments (10E):** Supports 10 MB JPEG/PNG/WebP/GIF/PDF/TXT/DOCX/XLSX/PPTX
+    uploads (`0007_message_attachments`, `attachments` table, `messages.has_attachment`)
+    using single-use tickets over the same-origin proxy followed by direct-to-Railway
+    binary upload (`POST /conversations/{id}/attachments`) and ticketed download
+    (`GET /attachments/{id}/content`), avoiding Vercel's 4.5 MB serverless payload limit
+    while validating magic bytes/OOXML structure, preventing path traversal, and storing
+    opaque UUID files under `UPLOAD_DIR` (`/data/uploads` on Railway's persistent volume).
+  - Message reactions, quoted replies, disappearing messages, voice/video calls,
+    stories, and linked devices remain out of scope / placeholder.

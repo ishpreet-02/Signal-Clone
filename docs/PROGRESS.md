@@ -1036,6 +1036,35 @@ unread, and reconnect scenarios to check regressions.
 - **Frontend checks (latest run):** `node --test tests/*.test.mjs` (**17 passed, 0 failed**), `npm run lint` passed, `npx tsc --noEmit` passed, and `npm run build` passed (`10/10` pages).
 - **Awaiting user execution:** Re-run `tests/test_messages.py::test_clear_direct_conversation_persists_per_user_and_keeps_new_messages` and full `pytest` suite, commit and push changes to GitHub so Vercel/Railway redeploy, and complete live visual/functional verification in a browser (agent Chrome DevTools connection was unavailable because Chrome remote debugging `DevToolsActivePort` was not active).
 
+## Phase 10 — Final Feature Enhancements (10A–10E)
+
+**Status: Implemented (10A–10E); frontend unit tests (21/21), ESLint (0 warnings), TypeScript (`tsc --noEmit`), Next.js production build (10/10 pages), backend Ruff lint/format (66 files), isolated Alembic roundtrip (`0001 -> 0007_message_attachments -> check -> seed -> downgrade -> upgrade -> check`), and targeted backend pytest suites (12/12 across `test_migrations.py`, `test_account_deletion.py`, `test_attachments.py`) passed; full backend `pytest` suite and live Vercel/Railway browser verification awaiting user execution.**
+
+### Checkpoints implemented
+
+1. **Phase 10A — Signal favicon & browser tab title:**
+   - Updated `frontend/src/app/layout.tsx` (`title: "Signal"`) and replaced the `SC` tile in `frontend/src/app/icon.svg` with a Signal ultramarine (`#3A76F0`) rounded badge + white Signal dashed-halo chat bubble while keeping non-affiliation disclosures intact in About and `README.md`.
+2. **Phase 10B — Functional emoji picker:**
+   - Added zero-dependency searchable categorized emoji catalog & cursor-preserving insertion helper (`frontend/src/app/chats/emoji-data.ts`) and popover component (`frontend/src/app/chats/emoji-picker.tsx`), wired into `message-composer.tsx` and `conversation-route.tsx` with theme tokens, Escape/outside-click close, and emoji+text SQLite/WebSocket persistence.
+3. **Phase 10C — Functional account deletion:**
+   - Added `users.deleted_at` (`backend/app/features/users/models.py`, migration `0006_account_deletion`), `POST /api/v1/users/me/delete-challenge`, and `DELETE /api/v1/users/me` (`users/{schemas,service,router}.py`).
+   - Enforces CSRF, trusted origin, `"DELETE"` confirmation, and atomic `OTPChallenge` mock-OTP verification; removes contacts, revokes all sessions, invalidates WS & attachment tickets (`ticket_store.revoke_user`, `attachment_ticket_store.revoke_user`), disconnects active WS sockets (`connection_manager.disconnect_user`), deterministically promotes earliest-joined active group member if sole admin, and tombstones the user (`phone_number = f"del:{id}"`, `display_name = "Deleted account"`, `avatar_url = None`) so shared histories retain FK integrity.
+   - Proxy allowlisted `users/me/delete-challenge` (`POST`) & `users/me` (`DELETE`), updated `AuthProvider.clearAuthenticatedState`, `SettingsPanel` (`AccountSection`), `chat-store-provider.tsx`, and `conversation-route.tsx` deleted-peer state.
+4. **Phase 10D — Functional dark mode:**
+   - Added `ThemeProvider` (`frontend/src/theme/theme-provider.tsx`, `useSyncExternalStore` over `localStorage["signal_theme"]`), zero-flash `<head>` theme init script in `layout.tsx`, activated `Light` / `Dark` / `System default` controls in `SettingsPanel` (`AppearanceSection`), and styled `[data-theme="dark"]` across all chat, rail, sidebar, bubble, composer, picker, attachment, modal, dialog, and login surfaces in `chats.css` and `login.css`.
+5. **Phase 10E — Persistent photo and file attachments:**
+   - Added `Message.has_attachment` + `Attachment` metadata table (`backend/app/features/messages/models.py`, migration `0007_message_attachments`, `seed.py` updated to `0007_message_attachments`), config settings (`upload_dir`, `max_attachment_bytes = 10 MB`), and `.gitignore` rules (`backend/uploads/`, `uploads/`).
+   - Implemented single-use upload/download tickets (`POST /conversations/{id}/attachments/ticket`, `POST /attachments/{id}/ticket`), direct-to-backend binary upload (`POST /conversations/{id}/attachments` with `CORSMiddleware` restricted to `TRUSTED_ORIGINS`, magic-byte/OOXML/UTF-8 content verification, opaque UUID filenames, atomic DB+file cleanup), and ticket/cookie download (`GET /attachments/{id}/content` enforcing `joined_at`, `cleared_through_message_id`, `X-Content-Type-Options: nosniff`, `inline` for images vs `attachment` for documents).
+   - Wired paperclip file picker, composer preview strip, `"Photo"` / filename sidebar previews, `AttachmentView` image preview + lightbox modal + document download (`frontend/src/app/chats/{attachment-view,backend-origin,message-bubble,message-composer,conversation-route,chat-store-provider,use-message-socket}.ts(x)`).
+
+### Verification results (Phase 10)
+
+- **Backend Ruff:** `.venv\Scripts\ruff.exe check .` (`All checks passed!`) and `ruff format --check .` (`66 files already formatted`).
+- **Backend targeted pytest:** `12 passed in 8.90s` (`tests/test_migrations.py`, `tests/test_account_deletion.py`, `tests/test_attachments.py`).
+- **Isolated Alembic verification:** `alembic upgrade head` (`0001 -> 0007_message_attachments`), `alembic check` (`No new upgrade operations detected.`), `python -m app.seed`, `alembic downgrade 0001_core_schema`, `alembic upgrade head`, and `alembic check` all succeeded against a scratch SQLite DB.
+- **Frontend verification:** `node --test tests/*.test.mjs` (**21 passed, 0 failed**), `npm run lint` (0 warnings/errors), `npx tsc --noEmit`, and `npm run build` (`10/10` pages) all passed.
+- **Awaiting user execution:** Full backend `pytest -q` run, pushing commits to GitHub, adding `UPLOAD_DIR=/data/uploads` (and optional `MAX_ATTACHMENT_BYTES=10485760`) on Railway, and live browser verification of Phase 10A–10E.
+
 ## Roadmap
 
 1. Phase 0 — Project/database foundation
