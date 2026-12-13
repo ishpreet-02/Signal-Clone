@@ -431,6 +431,11 @@ export default function ConversationRoute() {
       typingExpiry.current.clear();
       setPeerPresence({ conversationId: null, online: null, lastSeenAt: null });
     }
+    const onProfileUpdated = () => {
+      if (activeConversationId) {
+        void loadConversation(activeConversationId);
+      }
+    };
     window.addEventListener("signal:message-created", onMessage);
     window.addEventListener("signal:conversation-updated", onConversationUpdated);
     window.addEventListener("signal:receipt-updated", onReceiptUpdated);
@@ -438,6 +443,7 @@ export default function ConversationRoute() {
     window.addEventListener("signal:presence-updated", onPresenceUpdated);
     window.addEventListener("signal:message-socket-connected", onConnected);
     window.addEventListener("signal:message-socket-disconnected", onDisconnected);
+    window.addEventListener("signal:profile-updated", onProfileUpdated);
     return () => {
       window.removeEventListener("signal:message-created", onMessage);
       window.removeEventListener("signal:conversation-updated", onConversationUpdated);
@@ -446,6 +452,7 @@ export default function ConversationRoute() {
       window.removeEventListener("signal:presence-updated", onPresenceUpdated);
       window.removeEventListener("signal:message-socket-connected", onConnected);
       window.removeEventListener("signal:message-socket-disconnected", onDisconnected);
+      window.removeEventListener("signal:profile-updated", onProfileUpdated);
     };
   }, [activeConversationId, currentLoad?.data, loadConversation, mergeIntoMessages, queueReceipt, realtimeAllowed, sendRealtime, synchronizeMessages, user]);
 
