@@ -17,6 +17,7 @@ EXPECTED_TABLES = {
     "conversations",
     "conversation_members",
     "messages",
+    "attachments",
     "message_receipts",
 }
 

@@ -25,7 +25,7 @@ from app.features.conversations.service import _direct_key
 from app.features.messages.models import Message, MessageReceipt
 from app.features.users.models import User
 
-EXPECTED_ALEMBIC_HEAD = "0005_conversation_clear_watermark"
+EXPECTED_ALEMBIC_HEAD = "0007_message_attachments"
 SEED_NAMESPACE = UUID("6e8c2d84-7b9b-4f86-9f67-37b7240f1901")
 
 
