@@ -29,14 +29,36 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingHeartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
+  const delayedTypingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingStartAt = useRef(0);
   const typingActive = useRef(false);
   const canSend = text.trim().length > 0 && !disabled && !busy && !submitting;
+
+  function emitTypingStart() {
+    const now = Date.now();
+    const elapsed = now - lastTypingStartAt.current;
+    if (elapsed >= 800) {
+      lastTypingStartAt.current = now;
+      onTyping?.(true);
+      return;
+    }
+    if (delayedTypingTimer.current) clearTimeout(delayedTypingTimer.current);
+    delayedTypingTimer.current = setTimeout(() => {
+      delayedTypingTimer.current = null;
+      if (typingActive.current) {
+        lastTypingStartAt.current = Date.now();
+        onTyping?.(true);
+      }
+    }, 800 - elapsed);
+  }
 
   function stopTyping() {
     if (typingTimer.current) clearTimeout(typingTimer.current);
     if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+    if (delayedTypingTimer.current) clearTimeout(delayedTypingTimer.current);
     typingTimer.current = null;
     typingHeartbeat.current = null;
+    delayedTypingTimer.current = null;
     if (typingActive.current) onTyping?.(false);
     typingActive.current = false;
   }
@@ -44,8 +66,10 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
   useEffect(() => () => {
     if (typingTimer.current) clearTimeout(typingTimer.current);
     if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+    if (delayedTypingTimer.current) clearTimeout(delayedTypingTimer.current);
     typingTimer.current = null;
     typingHeartbeat.current = null;
+    delayedTypingTimer.current = null;
     if (typingActive.current) onTyping?.(false);
     typingActive.current = false;
   }, [onTyping]);
@@ -54,8 +78,10 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
     function onSocketDisconnected() {
       if (typingTimer.current) clearTimeout(typingTimer.current);
       if (typingHeartbeat.current) clearInterval(typingHeartbeat.current);
+      if (delayedTypingTimer.current) clearTimeout(delayedTypingTimer.current);
       typingTimer.current = null;
       typingHeartbeat.current = null;
+      delayedTypingTimer.current = null;
       if (typingActive.current) onTyping?.(false);
       typingActive.current = false;
     }
@@ -105,11 +131,11 @@ export default function MessageComposer({ disabled = false, busy = false, onSend
     if (value.trim() && !disabled) {
       if (!typingActive.current) {
         typingActive.current = true;
-        onTyping?.(true);
-        typingHeartbeat.current = setInterval(() => onTyping?.(true), 3000);
+        emitTypingStart();
+        typingHeartbeat.current = setInterval(() => emitTypingStart(), 2500);
       }
       if (typingTimer.current) clearTimeout(typingTimer.current);
-      typingTimer.current = setTimeout(stopTyping, 1600);
+      typingTimer.current = setTimeout(stopTyping, 2500);
     } else {
       stopTyping();
     }

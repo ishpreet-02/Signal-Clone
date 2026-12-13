@@ -35,11 +35,12 @@ export default function MessageRealtimeProvider({ children }: { children: ReactN
       // History synchronization retries delivery acknowledgment when a chat opens.
     }
   }, [getCsrfToken, refreshSession]);
+  const userId = user?.id ?? null;
   const onRealtimeEvent = useCallback((event: RealtimeEvent) => {
     if (event.type === "message.created") {
       window.dispatchEvent(new CustomEvent("signal:message-created", { detail: event.data }));
       window.dispatchEvent(new Event("signal:conversations-refresh"));
-      if (user && event.data.sender_id !== user.id) {
+      if (userId !== null && event.data.sender_id !== userId) {
         const ids = receiptQueue.current.get(event.data.conversation_id) ?? new Set<number>();
         ids.add(event.data.id);
         receiptQueue.current.set(event.data.conversation_id, ids);
@@ -56,7 +57,7 @@ export default function MessageRealtimeProvider({ children }: { children: ReactN
     } else {
       window.dispatchEvent(new CustomEvent("signal:presence-updated", { detail: event.data }));
     }
-  }, [flushDelivered, user]);
+  }, [flushDelivered, userId]);
   const onRealtimeConnected = useCallback(() => {
     window.dispatchEvent(new Event("signal:message-socket-connected"));
     window.dispatchEvent(new Event("signal:conversations-refresh"));

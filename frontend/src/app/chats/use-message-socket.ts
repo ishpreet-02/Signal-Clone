@@ -138,10 +138,13 @@ export default function useMessageSocket({
   useEffect(() => { getCsrfTokenRef.current = getCsrfToken; }, [getCsrfToken]);
   useEffect(() => { refreshSessionRef.current = refreshSession; }, [refreshSession]);
 
+  const userId = user?.id ?? null;
+
   useEffect(() => {
     const configuredUrl = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
-    if (!enabled || status !== "authenticated" || !user || !configuredUrl) return;
+    if (!enabled || status !== "authenticated" || userId === null || !configuredUrl) return;
     let stopped = false;
+    let authenticated = false;
     let socket: WebSocket | null = null;
     let retryTimer = 0;
     let heartbeat = 0;
@@ -152,11 +155,12 @@ export default function useMessageSocket({
       const outbound = (event as CustomEvent<OutboundRealtimeEvent>).detail;
       if (!outbound || !["typing.start", "typing.stop", "presence.subscribe"].includes(outbound.type) ||
           !Number.isSafeInteger(outbound.conversation_id) || outbound.conversation_id <= 0 ||
-          socket?.readyState !== WebSocket.OPEN) return;
+          !authenticated || socket?.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify(outbound));
     };
 
     const close = () => {
+      authenticated = false;
       if (retryTimer) window.clearTimeout(retryTimer);
       if (heartbeat) window.clearInterval(heartbeat);
       socket?.close(1000, "Conversation closed");
@@ -219,6 +223,7 @@ export default function useMessageSocket({
           try {
             const value: unknown = JSON.parse(message.data);
             if (value && typeof value === "object" && (value as { type?: unknown }).type === "authenticated") {
+              authenticated = true;
               stableSince ||= Date.now();
               heartbeat = window.setInterval(() => {
                 if (current.readyState === WebSocket.OPEN) {
@@ -235,6 +240,7 @@ export default function useMessageSocket({
           }
         };
         current.onclose = (event) => {
+          authenticated = false;
           if (socket === current) socket = null;
           if (heartbeat) window.clearInterval(heartbeat);
           heartbeat = 0;
@@ -285,5 +291,5 @@ export default function useMessageSocket({
       window.removeEventListener("signal:send-realtime", onSendRequested);
       close();
     };
-  }, [enabled, status, user]);
+  }, [enabled, status, userId]);
 }
