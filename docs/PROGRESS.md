@@ -84,7 +84,7 @@ Phase 1B results observed in this environment:
 
 ## Latest implementation status
 
-**Phase 9D — Production deployment preparation complete (Railway + Vercel configs, startup script, and `docs/DEPLOYMENT.md`); frontend lint, TypeScript, production build, and 17 proxy tests passed, plus backend Ruff checks passed (60 files); backend pytest verification and manual cloud rollout awaiting user execution.**
+**Phase 9D — Production deployment preparation complete; full backend pytest suite (117 passed, 0 failed in 34.75s), backend Ruff checks (60 files), and frontend lint/tsc/build/17 proxy tests passed; live cloud deployment and manual multi-browser acceptance testing awaiting user execution.**
 
 ### Instant-navigation correction
 
@@ -982,34 +982,38 @@ unread, and reconnect scenarios to check regressions.
 - **Agent-verified backend static checks:**
   - `.venv\Scripts\ruff.exe check .`: passed (0 errors).
   - `.venv\Scripts\ruff.exe format --check .`: passed (58 Python files formatted).
+- **User-verified backend runtime results:**
+  - Full backend pytest suite: **117 passed, 0 failed** in `34.75s` (1 Pydantic `UnsupportedFieldAttributeWarning` regarding `X-CSRF-Token` alias metadata).
+  - Includes all **23** messaging/WebSocket tests (including both unblock regression tests), all **7** database seed tests, **2** deployment configuration tests, and all **5** migration regression tests.
 - **Pending / user-side execution:**
-  - Backend pytest suite (`tests/test_seed.py`, `tests/test_messages.py`, full suite) — sandbox cannot execute `.venv\Scripts\python.exe`.
-  - Manual multi-browser acceptance testing across all 5 Phase 9B fixes.
+  - Manual multi-browser acceptance testing across all 5 Phase 9B fixes (and Phases 4–9).
+  - Live Railway + Vercel deployment rollout.
 - **Profile popover rail clipping fix (Post-Phase 9B follow-up):** Removed `overflow-y: auto` from `.signal-rail` in `frontend/src/app/chats/chats.css` (restoring `overflow: visible` with `z-index: 20` and compact short-height spacing) so `.account-popover` and `.rail-popover` render cleanly above `.conversation-sidebar` without clipping or horizontal rail scrollbars.
-- **Next proposed phase:** User runs backend pytest verification and manual multi-browser verification, then proceeds to **Phase 9D — Deployment**.
+- **Next proposed phase:** Live multi-browser verification and **Phase 9D** cloud rollout on Railway and Vercel.
 
 ## Phase 9D — Production Deployment Preparation
 
-**Status: Deployment configuration and documentation complete; backend Ruff checks (60 files) and frontend lint/tsc/build/proxy checks passed; backend pytest execution (`tests/test_deployment_config.py`, full suite) and actual Railway/Vercel cloud rollout awaiting user execution.**
+**Status: Deployment configuration and documentation complete; full backend pytest suite (117 passed, 0 failed), backend Ruff checks (60 files), and frontend lint/tsc/build/proxy checks passed; live Railway/Vercel cloud rollout and manual multi-browser verification awaiting user execution.**
 
 ### Deployment artifacts created and verified
 
 1. **Backend Railway configuration (`backend/`):**
    - Created `backend/.python-version` (`3.13`).
    - Created `backend/app/start.py` to validate `PORT`, run `python -m alembic upgrade head` after the persistent `/data` volume is mounted, and `os.execvp` single-worker Uvicorn (`--host 0.0.0.0 --port <PORT> --workers 1`, no `--reload`).
-   - Created `backend/railway.toml` configuring `startCommand = "python -m app.start"`, `healthcheckPath = "/health"`, `healthcheckTimeout = 60`, and restart policy (`ON_FAILURE`, max 5 retries).
+   - Created `/backend/railway.toml` configuring `startCommand = "python -m app.start"`, `healthcheckPath = "/health"`, `healthcheckTimeout = 60`, and restart policy (`ON_FAILURE`, max 5 retries).
    - Verified compatibility of `sqlite+aiosqlite:////data/signal.db` with `backend/app/database/connection.py` (`Path("/data/signal.db")`, WAL mode, `busy_timeout = 5000`, `PRAGMA foreign_keys = ON`) and `backend/alembic/env.py`.
-   - Added `backend/tests/test_deployment_config.py` checking `.python-version`, `railway.toml`, `start.py` single-worker command & port validation, `/data/signal.db` URL parsing, and `APP_ENV=production` + `AUTH_COOKIE_SECURE` security rules.
+   - Added `backend/tests/test_deployment_config.py` checking `.python-version`, `/backend/railway.toml`, `start.py` single-worker command & port validation, `/data/signal.db` URL parsing, and `APP_ENV=production` + `AUTH_COOKIE_SECURE` security rules.
 2. **Documentation & security boundaries:**
-   - Created `docs/DEPLOYMENT.md` with cryptographically secure secret-generation commands, complete Railway & Vercel environment-variable tables, step-by-step setup instructions, circular domain-origin resolution order, one-time initial seeding procedure (`railway run python -m app.seed`), and post-deployment verification checklist.
-   - Updated Section 15 of `README.md` to reference `docs/DEPLOYMENT.md` and `python -m app.start` without inventing deployed URLs.
+   - Created `docs/DEPLOYMENT.md` with cryptographically secure secret-generation commands, complete Railway & Vercel environment-variable tables, step-by-step setup instructions referencing `/backend/railway.toml`, circular domain-origin resolution order, one-time initial remote seeding inside the deployed container via `railway ssh` + `python -m app.seed` (noting `railway run` executes locally), and post-deployment verification checklist.
+   - Updated Section 15 of `README.md` to reference `docs/DEPLOYMENT.md`, `/backend/railway.toml`, `railway ssh` + `python -m app.seed`, and `python -m app.start` without inventing deployed URLs.
    - Confirmed `frontend/` deploys natively as a standalone Next.js 16 project on Vercel (`Root Directory: frontend`) with no extra `vercel.json` required.
 
 ### Verification results (Phase 9D)
 
+- **User-verified backend runtime suite:** `117 passed, 0 failed` in `34.75s` (all 7 seed tests, all 23 messaging/WebSocket tests including both unblock tests, both deployment configuration tests, and all 5 migration tests passed; 1 Pydantic `UnsupportedFieldAttributeWarning` on `X-CSRF-Token` alias metadata).
 - **Backend static checks:** `.venv\Scripts\ruff.exe check .` passed; `.venv\Scripts\ruff.exe format --check .` passed (`60 files already formatted`).
 - **Frontend checks (latest run):** `node --test tests/*.test.mjs` (**17 passed, 0 failed**), `npm run lint`, `npx tsc --noEmit`, and `npm run build` (`10/10` pages) verified.
-- **Pending user execution:** Full backend pytest suite (including `tests/test_seed.py`, `tests/test_messages.py`, `tests/test_deployment_config.py`) and live Railway + Vercel deployment rollout.
+- **Pending user execution:** Live Railway + Vercel deployment rollout and manual multi-browser verification.
 
 ## Roadmap
 
@@ -1033,16 +1037,16 @@ unread, and reconnect scenarios to check regressions.
     manual browser verification pending).
 15. Phase 9A — Mandatory repeatable, duplicate-safe seeding of the actual SQLite
     database with multiple users, contacts, direct/group conversations, and messages
-    (implemented; Ruff passed; isolated seed pytest and DB seeding awaiting user run).
+    (implemented; 7 seed pytest tests and Ruff passed).
 16. Phase 9B — Mandatory final testing, bug fixes, and usable setup/deployed demo
-    (functional corrections implemented; frontend lint/tsc/build/proxy tests and
-    backend Ruff passed; backend pytest and multi-browser verification pending).
+    (functional corrections implemented; 117 backend pytest tests, frontend
+    lint/tsc/build/proxy tests, and backend Ruff passed; multi-browser verification pending).
 17. Phase 9C — Mandatory README: demo credentials, setup, stack, architecture,
     database schema and ER diagram, assumptions, mock OTP, simulated encryption,
     and placeholders (implemented).
 18. Phase 9D — Mandatory deployment of the working website
-    (deployment configs and `docs/DEPLOYMENT.md` prepared; live cloud rollout
-    and backend pytest run pending user execution).
+    (deployment configs, `/backend/railway.toml`, and `docs/DEPLOYMENT.md` prepared;
+    both deployment tests passed; live cloud rollout pending user execution).
 19. Phase 10 — Optional work only after mandatory features and deployment:
     attachments, reactions, quoted replies, disappearing messages, dark mode,
     responsive design refinement, and keyboard shortcuts.

@@ -74,8 +74,8 @@ Because Vercel needs the Railway domain (`BACKEND_API_URL`, `NEXT_PUBLIC_BACKEND
 1. Push your committed branch to GitHub (`https://github.com/ishpreet-02/Signal-Clone.git`). Ensure no `.env`, `signal.db`, or backup `.db` files are committed.
 2. In Railway, create a new project -> **Deploy from GitHub repo** -> select `Signal-Clone`.
 3. Open **Service Settings**:
-   - Set **Root Directory** to `backend`.
-   - Confirm Railway reads `backend/.python-version` (`3.13`), `backend/requirements.txt`, and `backend/railway.toml`:
+   - Set **Root Directory** to `backend` and **Config-as-code / Config Path** (if prompted) to `/backend/railway.toml`.
+   - Confirm Railway reads `backend/.python-version` (`3.13`), `backend/requirements.txt`, and `/backend/railway.toml`:
      - **Start Command:** `python -m app.start` (runs `python -m alembic upgrade head` against the mounted volume, then execs `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1` without `--reload`)
      - **Healthcheck Path:** `/health`
 4. Attach a **Persistent Volume**:
@@ -97,13 +97,21 @@ Because Vercel needs the Railway domain (`BACKEND_API_URL`, `NEXT_PUBLIC_BACKEND
 
 ### Step B — Run Initial Database Seed Once on Railway
 
-Do **not** put `app.seed` inside `start.py`, so container restarts never risk re-seeding modified user/demo state. Run seeding once after the first healthy deploy using the Railway CLI:
+Do **not** put `app.seed` inside `start.py`, so container restarts never risk re-seeding modified user/demo state. Do **not** use `railway run` for seeding—`railway run` executes locally on your workstation rather than inside the remote container's `/data` volume.
+
+Instead, enter the deployed Railway container directly via `railway ssh` and run the seed module once inside the remote environment:
 
 ```cmd
 npm install -g @railway/cli
 railway login
 railway link
-railway run python -m app.seed
+railway ssh
+```
+
+Inside the `railway ssh` shell on the deployed container:
+
+```bash
+python -m app.seed
 ```
 
 Verify the command prints inserted counts for the 8 demo users, 24 contacts, 9 direct conversations, 3 groups, 104 messages, and receipts.

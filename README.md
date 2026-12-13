@@ -520,12 +520,11 @@ node --test tests/*.test.mjs
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| **Backend baseline suite** | **106 passed, 0 failed** (verified prior to Phase 9) | Includes 21 messaging tests, 5 conversation tests, 5 migration recovery tests |
+| **Full backend pytest suite** | **117 passed, 0 failed** (`34.75s`) | Includes 23 messaging/WebSocket tests (both unblock tests), 7 seed tests, 2 deployment config tests, 5 migration tests (plus 1 Pydantic `UnsupportedFieldAttributeWarning` on `X-CSRF-Token` alias metadata); baseline prior to Phase 9 was 106 passed |
+| **Backend Ruff lint & format** | **Passed** | `ruff check .` (0 errors) and `ruff format --check .` (60 Python files) |
 | **Alembic upgrade & schema check** | **Passed** (`0004_group_avatar`) | `alembic check`: `No new upgrade operations detected.` |
-| **Phase 8 Frontend Checks** | **Passed** | `npm run lint`, `npx tsc --noEmit`, `npm run build`, and `17/17` proxy tests in `tests/api-proxy.test.mjs` |
-| **Phase 9A Seed Ruff Lint & Format** | **Passed** | `ruff check` and `ruff format --check` passed on `app/seed.py` and `tests/test_seed.py` |
-| **Phase 9A Seed Pytest (`tests/test_seed.py`)** | **Pending user terminal run** | Sandbox prevented launching `.venv\Scripts\python.exe`; run commands above locally |
-| **Manual Multi-Browser Acceptance** | **Pending user verification** | Multi-account browser walkthrough across Phases 4–9A awaiting live test |
+| **Frontend Checks** | **Passed** | `npm run lint`, `npx tsc --noEmit`, `npm run build` (`10/10` pages), and `17/17` proxy tests in `tests/api-proxy.test.mjs` |
+| **Manual Multi-Browser Acceptance & Cloud Deployment** | **Pending user verification** | Live browser acceptance testing and Railway/Vercel hosting rollout awaiting execution |
 
 ---
 
@@ -550,5 +549,5 @@ See the complete step-by-step instructions, environment-variable checklist, secr
 Summary requirements enforced in the repository:
 
 - **Frontend Hosting (Vercel, root `frontend/`):** HTTPS origin with `BACKEND_API_URL` (`https://<railway-domain>`) and `NEXT_PUBLIC_BACKEND_WS_URL` (`wss://<railway-domain>/ws`).
-- **Backend Hosting (Railway, root `backend/`):** Python `3.13` (`backend/.python-version`), persistent volume mounted at `/data` (`DATABASE_URL=sqlite+aiosqlite:////data/signal.db`), startup entrypoint `python -m app.start` (`backend/railway.toml`) running `alembic upgrade head` before binding single-worker Uvicorn (`--workers 1`) to `0.0.0.0:$PORT`, healthcheck at `/health`, `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, strong distinct 32+ byte `JWT_SECRET_KEY` and `CSRF_SECRET_KEY`, and exact `TRUSTED_ORIGINS`.
-- **One-Time Initial Seed:** After the initial healthy Railway deploy, run `railway run python -m app.seed` once against the `/data` volume.
+- **Backend Hosting (Railway, root `backend/`):** Python `3.13` (`backend/.python-version`), persistent volume mounted at `/data` (`DATABASE_URL=sqlite+aiosqlite:////data/signal.db`), Railway configuration at `/backend/railway.toml` with startup entrypoint `python -m app.start` running `alembic upgrade head` before binding single-worker Uvicorn (`--workers 1`) to `0.0.0.0:$PORT`, healthcheck at `/health`, `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, strong distinct 32+ byte `JWT_SECRET_KEY` and `CSRF_SECRET_KEY`, and exact `TRUSTED_ORIGINS`.
+- **One-Time Initial Seed:** After the initial healthy Railway deploy, open a shell inside the deployed container with `railway ssh` and run `python -m app.seed` against the `/data` volume (`railway run` executes locally and must **not** be used to seed the remote persistent database).
